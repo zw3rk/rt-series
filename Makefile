@@ -36,6 +36,7 @@ REQUIRED_DOCS := \
 	docs/archive/defects/round-22-parity-t14.md \
 	docs/plans/README.md \
 	docs/plans/darwin-personality-boundary.md \
+	docs/plans/os2-haiku-personality-boundary.md \
 	lode/README.md \
 	lode/ISA-TRAP-AND-ABI-MATRIX.md \
 	lode/STATE-OF-PLAY-2026-10-23.md \
