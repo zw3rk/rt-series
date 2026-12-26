@@ -14,7 +14,7 @@
 #include "a32host.h"
 
 /* --------------------------------------------------------------------------
- * 1. /dev/a32host wire layout (A32H_ABI 1.0 / 1.1)
+ * 1. /dev/a32host wire layout (A32H_ABI 1.0 through 1.3)
  * -------------------------------------------------------------------------- */
 _Static_assert(sizeof(a32h_info_t) == 256, "a32h_info_t must be 256 bytes");
 _Static_assert(offsetof(a32h_info_t, abi_major) == 0, "abi_major offset");
@@ -40,9 +40,37 @@ _Static_assert(A32H_ABI_MINOR_X86_G02 == 3 && A32H_ARCH_I686 == 3, "x86 version"
 _Static_assert(A32H_X86_BOOT == 0xc0806107UL, "x86 BOOT");
 _Static_assert(A32H_X86_TRAP == 0xc0806108UL, "x86 TRAP");
 _Static_assert(A32H_X86_SYNC_LDT == 0xc0406109UL, "x86 SYNC_LDT");
+_Static_assert(A32H_ABI_MAJOR == 1 && A32H_ABI_MINOR == 0, "minimum Linux handshake");
+_Static_assert(A32H_CAP_X86_G02 == (1ULL << 13), "x86 execution capability");
+_Static_assert(A32H_CAP_X86_SYNC_LDT == (1ULL << 14), "x86 descriptor capability");
+_Static_assert(A32H_DACT_SYNC_LDT == (1U << 6), "x86 descriptor refresh");
+_Static_assert(A32H_X86_INT_OS2 == 0x81 && A32H_X86_INT_HAIKU == 0x63 &&
+               A32H_X86_CALL_GATE == 0xff, "x86 service vectors");
+_Static_assert(A32H_X86_FEAT_UNRESERVE_LDT_LOW32 == 1 && A32H_X86_FEAT_OS2_TILED_512M == 2 &&
+               A32H_X86_FEAT_HAIKU_INT63 == 4 && A32H_X86_FEAT_OS2_TRAP_GATE == 8,
+               "x86 BOOT feature bits");
+_Static_assert(offsetof(a32h_x86_ldt_entry_t, selector) == 12, "LDT index");
+_Static_assert(offsetof(a32h_x86_ldt_entry_t, gate_id) == 14, "gate cookie");
+_Static_assert(offsetof(a32h_x86_ldt_sync_t, capacity) == 16, "LDT capacity");
+_Static_assert(offsetof(a32h_x86_ldt_sync_t, generation) == 20, "LDT generation");
+_Static_assert(offsetof(a32h_x86_boot_t, vmap_ptr) == 16, "VMA buffer");
+_Static_assert(offsetof(a32h_x86_boot_t, entry_eip) == 32, "entry EIP");
+_Static_assert(offsetof(a32h_x86_boot_t, x86_features) == 44, "BOOT features");
+_Static_assert(offsetof(a32h_x86_boot_t, initial_tid) == 68, "initial thread");
 _Static_assert(offsetof(a32h_x86_boot_t, initial_fs_base) == 48, "FS base");
 _Static_assert(offsetof(a32h_x86_boot_t, initial_gs_base) == 52, "GS base");
 _Static_assert(offsetof(a32h_x86_boot_t, aot_personality_hash) == 72, "AOT key");
+_Static_assert(offsetof(a32h_x86_cpu_state_t, eip) == 32, "redirect EIP");
+_Static_assert(offsetof(a32h_x86_cpu_state_t, next_eip) == 36, "resume EIP");
+_Static_assert(offsetof(a32h_x86_cpu_state_t, tls_gs_base) == 0x74, "GS TLS");
+_Static_assert(offsetof(a32h_x86_cpu_state_t, fsw) == 0x7a, "x87 status");
+_Static_assert(offsetof(a32h_x86_cpu_state_t, ftw) == 0x7c, "x87 tags");
+_Static_assert(offsetof(a32h_x86_cpu_state_t, state_flags) == 0x84, "FP/vector flags");
+_Static_assert(offsetof(a32h_x86_cpu_state_t, gate_arg_bytes) == 0x190, "gate byte count");
+_Static_assert(sizeof(((a32h_x86_cpu_state_t *)0)->gate_args) == 31 * 4, "31 gate dwords");
+_Static_assert(offsetof(a32h_x86_trap_t, x86_trapno) == 32, "exception vector");
+_Static_assert(offsetof(a32h_x86_trap_t, x86_errcode) == 36, "exception error");
+_Static_assert(offsetof(a32h_x86_trap_t, fault_selector) == 100, "selector with RPL");
 _Static_assert(offsetof(a32h_x86_cpu_state_t, seg_sel) == 0x2c, "selectors");
 _Static_assert(offsetof(a32h_x86_cpu_state_t, tls_fs_base) == 0x70, "FS TLS");
 _Static_assert(offsetof(a32h_x86_cpu_state_t, st) == 0x90, "x87 registers");

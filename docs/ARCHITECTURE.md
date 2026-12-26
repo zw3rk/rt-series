@@ -38,7 +38,9 @@ Each Class-A translator reserves a contiguous 4 GiB window `[G, G + 4 GiB)` in
 its own 64-bit host virtual address space. `G` is `0` when `[0x10000, 4 GiB)`
 is free on native Linux, and `G = 0x1_0000_0000` in offset mode under
 `hyper-linux`, negotiated at startup through `/dev/a32host`
-(`A32H_ABI 1.0/1.1`) with explicit `--window` and `<RT>_WINDOW` overrides.
+with explicit `--window` and `<RT>_WINDOW` overrides. The baseline Linux
+handshake remains 1.0. [G02-x86](HOST-CONTRACT.md#45-g02-x86-for-class-a-i686-guests-abi-13)
+requires ABI 1.3 and the x86 execution capability.
 
 Two regimes share one invariant — every 32-bit guest effective address is
 computed in a 32-bit `W` register, giving exact modulo-2³² wraparound:

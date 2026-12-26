@@ -166,11 +166,11 @@ Already implemented and frozen (evidence in `../i686rt/src/`):
 - `CS.D=0` decode routing: non-flat or 16-bit `CS` (or any LDT `CS`)
   routes the block to the interpreter; flat `CS` keeps fast DBT
   eligibility (`seg.h` design pins, `cs_d`/`ss_b` follow CS/SS at
-  `seg.c`; EIP truncation for `D=0` targets in `h_seg.c`).
+  `seg.c`; operand-size-aware target checks in `h_seg.c`).
 - `i686_far_call` / `i686_far_jmp` / `i686_far_ret` with limit/type/DPL
   checks raising `#GP`/`#NP`/`#SS` guest faults; `seg_limit_check`
   alignment path (`R7-43`); `FS`/`GS` bases cached in
-  `seg_base[]` on load (`h_mov.c`) and honored by the DBT flat fast
+  `seg_base[]` on load (`seg.c`) and honored by the DBT flat fast
   path (`[x20, w4, uxtw]` in `emit_mov.c`).
 
 Exactly 5 surgical deltas (all else is `hl` work):
@@ -184,9 +184,9 @@ Exactly 5 surgical deltas (all else is `hl` work):
    `SS.B=0` (`SP` wrap-around), `0x66`/`0x67` prefixes, and segment
    limit `#GP` enforcement on the hot path.
 4. **CPU half of `OS2-11`** — `CALL FAR` / `JMP FAR` / `RET FAR` /
-   call-gate transitions switching code/stack descriptors across
-   IBM/Watcom 32→16→32 thunk prologues (`hl` owns gate policy + arg
-   marshaling; `i686rt` owns descriptor switching + `ESP`/`SS` swap).
+   286 and 386 call gates switch code descriptors at CPL 3. Same-level
+   transfers retain the caller’s stack. Host gates receive a checked copy
+   of up to 31 parameters. The mock uses hand-encoded 32→16→32 thunks.
 5. **CPU half of `HKU-34`** — `x86_gcc2` GS-based 32-bit TLS slots in
    `i686rt` alongside 64-bit hosts (`hl` owns the 32↔64 `_kern_*`
    struct thunks: `stat`, `iovec`, `area_info`, `port_info`,

@@ -48,8 +48,11 @@ make check && make check-catalogue
 ```
 
 `nix develop` opens the unified cross-compilation and audit shell;
-`make check` runs the fast acceptance gate and `make check-catalogue` runs the
-real-world software qualification catalogue across all 11 translators.
+`make check` checks line limits, ABI layouts, headers, required documents and
+the host benchmark smoke test. With a sibling `../i686rt` checkout it also
+compares the two copies of `include/a32host.h` byte for byte. Use
+`make check-i686-header I686RT_DIR=/path/to/i686rt` to require a specific copy.
+`make check-catalogue` checks the runners and presence of 32 uniform guest binaries.
 
 ## Architecture at a Glance
 
@@ -89,7 +92,7 @@ flowchart LR
 | AArch64 | Native | The host | Apple M4, AWS Graviton4, AmpereOne | Runs natively; the translators cover every other ISA. |
 | x86-64 | Native (Rosetta) | [Rosetta](https://developer.apple.com/documentation/apple-silicon/about-the-rosetta-translation-environment) | AMD Ryzen, Intel Core | Covered on macOS through Rosetta, not through a translator. |
 | AArch32 (`armhf`/`armel` ELF & 32-bit Darwin `armv7`/`armv7s` Mach-O) | Class A | [a32rt](https://github.com/zw3rk/a32rt) | Cortex-A7 (Raspberry Pi 2), Apple A6/A6X | `armhf`/`armel` Linux userspace, slim external `A32H_ABI 1.2` (`a32rt-slim` + `hl/src/darwin32/`), and standalone 32-bit iOS Mach-O. |
-| x86 32-bit (`i686`) | Class A | [i686rt](https://github.com/zw3rk/i686rt) | Pentium III, Athlon XP | Legacy i386 Linux binaries and i386 multiarch sysroots. |
+| x86 32-bit (`i686`) | Class A | [i686rt](https://github.com/zw3rk/i686rt) | Pentium III, Athlon XP | Legacy i386 Linux binaries, i386 multiarch sysroots and the [G02-x86 CPU bridge](docs/HOST-CONTRACT.md#45-g02-x86-for-class-a-i686-guests-abi-13) in `i686rt-slim`. |
 | MIPS32 (`mipsel` / `mips`, O32) | Class A | [mips32rt](https://github.com/zw3rk/mips32rt) | Ingenic XBurst JZ4770, MediaTek MT7620 | Router and IoT firmware, including OpenWrt on MIPS 24Kc parts. |
 | PowerPC 32-bit (classic, e500v2 SPE & 7400 G4 Darwin Mach-O) | Class A | [ppc32rt](https://github.com/zw3rk/ppc32rt) | PowerPC 750/7400 (G3/G4), NXP P1021 | Avionics/industrial 32-bit PowerPC Linux **and** Mac OS X 10.4/10.5 PowerPC Mach-O via `A32H_ABI 1.2` (`hl/src/darwin32/`). |
 | SPARC V8 (`sparc32`) | Class A | [sparc32rt](https://github.com/zw3rk/sparc32rt) | Gaisler LEON3, LEON4 | SPARC V8 Linux userspace for spacecraft programs with long service life. |

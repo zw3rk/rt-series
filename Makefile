@@ -8,6 +8,7 @@
 CC      ?= cc
 CFLAGS  ?= -std=c11 -Wall -Wextra -Werror -Werror=vla -pedantic
 BUILD   := _build
+I686RT_DIR ?= ../i686rt
 
 REQUIRED_DOCS := \
 	README.md \
@@ -80,8 +81,24 @@ build: check-headers check-abi-invariants ## Validate shared C11 headers and fro
 
 test: check ## Alias for check
 
-check: check-headers check-abi-invariants check-bench-host check-docs ## Validate umbrella headers, frozen ABI struct layouts, host benchmark smoke, and documentation presence
+check: check-line-limits check-headers check-abi-invariants check-bench-host check-docs ## Validate umbrella headers, frozen ABI struct layouts, host benchmark smoke, and documentation presence
 	@echo "rt-series: umbrella header, ABI-layout, bench-smoke, and document presence checks passed."
+
+.PHONY: check-line-limits check-i686-header
+
+check-line-limits: ## Enforce 900 lines per C, header or assembly file
+	@find include tests tools -type f \( -name '*.c' -o -name '*.h' -o -name '*.S' \) \
+		-exec awk 'FNR == 901 {print "OVER LIMIT: " FILENAME; failed = 1} END {exit failed}' {} +
+	@echo "CHECK-LINE-LIMITS OK"
+
+check-i686-header: ## Compare the vendored G02-x86 header with the sibling checkout
+	cmp include/a32host.h "$(I686RT_DIR)/include/a32host.h"
+	@echo "CHECK-I686-HEADER OK"
+
+# Keep standalone source archives usable. A present sibling must agree.
+ifneq ($(wildcard $(I686RT_DIR)/Makefile),)
+check: check-i686-header
+endif
 
 check-headers: ## Compile-check shared C11 headers under strict Curated C11 flags
 	@mkdir -p $(BUILD)

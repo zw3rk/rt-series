@@ -112,6 +112,8 @@ All Class-A 32-bit translators vendor [`include/a32host.h`](../include/a32host.h
   - `A32H_CAP_FIXADE` (`1ULL << 10`, ABI 1.1): Host emulates MIPS unaligned load/store fixup (`TIF_FIXADE` semantics).
   - `A32H_CAP_SOFT_TLB_256M` (`1ULL << 11`, ABI 1.1): Host supports the 256 MiB Regime A2 Soft-TLB over the 4 GiB window.
   - `A32H_CAP_HW_TSO` (`1ULL << 9`, ABI 1.1): Host guarantees hardware TSO (`ACTLR_EL1` / Apple Silicon TSO mode) across **all** vCPUs of the process (initial vCPU in `src/hl.c`, thread vCPUs in `src/thread.c`, and fork/exec vCPUs in `src/fork_ipc.c`). **Qualification Requirement**: Because store-buffering (`SB`) both-zero outcomes are *permitted* under TSO, `SB` cannot distinguish TSO from weak ordering! Advertising `A32H_CAP_HW_TSO` requires: (1) explicit hardware TSO configuration and register readback confirmation on initial, thread (`src/thread.c`), fork (`src/fork_ipc.c`), and exec vCPU creation paths, plus (2) discriminating **Message-Passing (`MP`: `data = 1; flag = 1` vs `r0 = flag; r1 = data`, where `r0 == 1 && r1 == 0` is strictly forbidden under TSO)** and **Load-Buffering (`LB`)** litmus tests across initial, `pthread_create`, and `fork` workers. Until both conditions are met, `hyper-linux` MUST leave `A32H_CAP_HW_TSO` clear (`0`).
+  - `A32H_CAP_DARWIN_PERSONALITY` (bit 12, ABI 1.2) enables the Darwin bridge.
+  - `A32H_CAP_X86_G02` and `A32H_CAP_X86_SYNC_LDT` (bits 13 and 14, ABI 1.3) enable x86 execution and descriptor exchange independently.
 
 ### 4.2 Window Base `G` Resolution Order (Mandatory Across All Class-A Translators)
 1. Explicit `--window <hex>` CLI argument (fail-hard if reservation at `G` fails).
@@ -161,7 +163,14 @@ stack. The translator stays at CPL 3. TLS bases are per thread, VM and IOPL
 are masked, and FP/vector edits require the corresponding dirty bits.
 The consumer supports resume, signal-frame resume, protection updates,
 SMC invalidation, LDT refresh and thread/process exit. Thread scheduling
-belongs to the host. See the [personality boundary](plans/os2-haiku-personality-boundary.md)
+belongs to the host. The x86 consumer rejects `A32H_DACT_SPAWN_THREAD`.
+A resumed interrupt consumes the pending stop. A new stop during the callback
+remains pending. Closing the root binding drops BOOT mapping records and
+leaves the mappings under host ownership. Child bindings must close first.
+
+The standalone mock exercises dirty FP and vector replies, trap redirection,
+protection changes, incremental LDT refresh and a second BOOT with fewer
+mappings. See the [personality boundary](plans/os2-haiku-personality-boundary.md)
 for the CPU tests and remaining host integration.
 
 ---
