@@ -1,4 +1,4 @@
-# `rt-series` Unified Host Contract (`A32H_ABI 1.0–1.2` & `HL_MEMORY_POLICY_RVRT`)
+# `rt-series` Unified Host Contract (`A32H_ABI 1.0–1.3` & `HL_MEMORY_POLICY_RVRT`)
 
 Status: Implemented contract (documents the `--execfn` / `--image-fd` / `AT_EXECFD` invocation contract, `Provider A` / `Provider B` copy-on-write, and the standalone `backend_darwin.c` target)  
 Owner: Moritz Angermann <moritz@zw3rk.com>, zw3rk pte. ltd.  
@@ -18,7 +18,7 @@ No `rt-series` translator may `#include` headers from `hyper-linux` or link agai
 - Standard Linux `auxv` (`AT_EXECFD`, `AT_PAGESZ`),
 - Environment variables (`<RT>_WINDOW`, `<RT>_SYSROOT` / `<RT>_ROOTFS`, `<RT>_CACHE`, `<RT>_ENGINE`, `<RT>_HOST`),
 - CLI flags (`--window`, `--sysroot` / `--rootfs`, `--cache` / `--cache-dir`, `--engine`, `--execfn`, `--image-fd`, `--`),
-- Optional `/dev/a32host` capability handshake (`A32H_ABI 1.0` / `1.1`, for Class-A 32-bit 4 GiB-window translators), and
+- Optional `/dev/a32host` capability handshake (`A32H_ABI 1.0–1.3`, for Class-A 32-bit 4 GiB-window translators), and
 - Class-B `HL_MEMORY_POLICY_RVRT` + separate `--cache-authority`, `--file-identity`, and `--family-authority` policies + family broker descriptors (for Class-B full-address-space translators and `rvrt`).
 
 ---
@@ -91,7 +91,7 @@ Each translator uses its upper-case prefix `<RT>` (without a trailing underscore
 
 ---
 
-## 4. Class-A Host Handshake: `/dev/a32host` (`A32H_ABI 1.0 / 1.1`)
+## 4. Class-A Host Handshake: `/dev/a32host` (`A32H_ABI 1.0–1.3`)
 
 ### 4.1 Wire Layout & Versioning Rule (`include/a32host.h`)
 All Class-A 32-bit translators vendor [`include/a32host.h`](../include/a32host.h):
@@ -100,7 +100,7 @@ All Class-A 32-bit translators vendor [`include/a32host.h`](../include/a32host.h
 - **Versioning & Header Sync Rule**:
   - `A32H_ABI_MAJOR` (`1U`) and `A32H_ABI_MINOR` (`0U`) define the minimum accepted wire-layout version; `A32H_ABI_MINOR_TSO` (`1U`) identifies the minor revision that defines `A32H_CAP_HW_TSO` (bit 9), `A32H_CAP_FIXADE` (bit 10), and `A32H_CAP_SOFT_TLB_256M` (bit 11).
   - Consumers require `info.abi_major == 1` (accepting any `info.abi_minor >= 0`) and test individual capability bits in `info.caps`.
-  - Because `a32rt/Makefile`'s `check-headers` target enforces byte-for-byte equality between `../a32rt/include/a32host.h` and `../hyper-linux/src/a32host.h`, Wave 1 must update `../a32rt/include/a32host.h` (`L-A32-3`), **`../i686rt/include/a32host.h`** (`L-I686-3`), and `../hyper-linux/src/a32host.h` (`L-HL-1`) in lockstep from `rt-series/include/a32host.h`.
+  - The 1.3 header is byte-identical in `rt-series` and `i686rt`. The ARM/PPC provider rollout is independent. A header update alone never advertises host capabilities.
 - **Capabilities (`a32h_info_t.caps`)**:
   - `A32H_CAP_PAGE4K` (`1ULL << 0`): Host `mmap`/`mprotect` granularity is 4 KiB.
   - `A32H_CAP_WX_ENFORCED` (`1ULL << 1`): Host enforces W^X.
@@ -132,6 +132,37 @@ Defined in [`include/a32host.h`](../include/a32host.h) (`A32H_ABI_MINOR_DARWIN =
 - **`A32H_DARWIN_BOOT` (`0xc0806105UL`, `128`-byte `a32h_darwin_boot_t`)**: Translator passes `arch` (`A32H_ARCH_ARM32 = 1` or `A32H_ARCH_PPC32 = 2`), `window_base` (`G`), and an `a32h_darwin_vmap_t[]` buffer; `hl` returns initial VMAs (`va`, `len`, `prot`, `flags`) to seed the translator's `vm32` / Soft-TLB tracker, `entry_pc`, `entry_sp`, `entry_r0`, `entry_cpsr_or_msr`, `commpage_va` (`0xFFFF4000` ARM32 iOS / `0xFFFF8000` PPC32 Darwin), `aot_personality_hash` (mixed into the persistent AOT cache key for cross-personality isolation), and `initial_tid`.
 - **`A32H_DARWIN_TRAP` (`0xc0806106UL`, `128`-byte `a32h_darwin_trap_t` + `1024`-byte `a32h_darwin_cpu_state_t`)**: Translator reports typed exits (`A32H_DEXIT_SVC_TRAP`, `A32H_DEXIT_FAULT` with precise `fault_va`, `fault_kind`, `fault_is_prot`, and `fault_syndrome`, `A32H_DEXIT_BKPT`, `A32H_DEXIT_ILLEGAL`, `A32H_DEXIT_THREAD_EXIT`) and applies `hl`'s `reply_action` bitmask (`A32H_DACT_FLUSH_ICACHE`, `A32H_DACT_SYNC_VM_PROT`, `A32H_DACT_SPAWN_THREAD`, `A32H_DACT_DELIVER_SIGNAL`, `A32H_DACT_EXIT_THREAD`, `A32H_DACT_EXIT_PROCESS`) before resuming at updated `state->pc`. Common traps transfer only the GPR/control prefix unless `A32H_DSTATE_NEED_FULL` / signal / thread switches request full `fpr[32]` / `vr[32]` synchronization.
 - Standalone host unit tests exercise the identical wire structs in-process via `a32h_darwin_handler_fn` without requiring HVF.
+
+### 4.5 G02-x86 for Class-A i686 guests (ABI 1.3)
+
+The header and `i686rt-slim` consumer have landed in `rt-series` and
+`i686rt`. The opt-in device path requires major 1, minor 3 or later and
+`A32H_CAP_X86_G02` (bit 13). Bit 14, `A32H_CAP_X86_SYNC_LDT`, enables
+descriptor exchange. The ordinary Linux path still accepts the 1.0 handshake.
+The existing 1.0–1.2 records and ioctl numbers keep their layouts and sizes.
+
+| Request | Wire record | Exchange |
+|---|---|---|
+| `A32H_X86_BOOT` (`0xc0806107`) | 128 bytes | The translator supplies arch 3, minor 3, the window base and a VMA buffer. The host maps the image and returns sorted, page-aligned VMAs, entry registers, thread ID, features, selectors, TLS bases and ABI hash. |
+| `A32H_X86_SYNC_LDT` (`0xc0406109`) | 64 bytes | The translator supplies capacity and last host generation. The host returns up to 8,192 entries of 16 bytes each, indexed by slot. A batch replaces the table or updates individual slots. |
+| `A32H_X86_TRAP` (`0xc0806108`) | 128 bytes | The translator supplies a typed exit and a pointer to the 1,024-byte, 16-byte-aligned CPU image. The host returns the existing action bits or requests an LDT refresh with `A32H_DACT_SYNC_LDT`. |
+
+The synchronous `a32h_trap_handler_fn(opaque, arch, req, arg)` mock uses the
+same records. Buffer pointers belong to the translator for the duration of
+one call. The host must leave pointers and capacities unchanged. Synchronize
+the shared table while all guest threads are stopped. Explicit descriptors
+override implicit tiles, including entries marked absent.
+
+For services, `eip` identifies the instruction and `next_eip` is the default
+continuation. An edited `eip` wins. Faults retry at the original instruction.
+Host gate vector `0xff` supplies the gate cookie and up to 31 little-endian
+words or dwords in `gate_args`. Same-level guest gates keep the caller's
+stack. The translator stays at CPL 3. TLS bases are per thread, VM and IOPL
+are masked, and FP/vector edits require the corresponding dirty bits.
+The consumer supports resume, signal-frame resume, protection updates,
+SMC invalidation, LDT refresh and thread/process exit. Thread scheduling
+belongs to the host. See the [personality boundary](plans/os2-haiku-personality-boundary.md)
+for the CPU tests and remaining host integration.
 
 ---
 

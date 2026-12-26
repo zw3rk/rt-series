@@ -1,8 +1,15 @@
 # Class-A `i686rt` & `hyper-linux` OS/2 and BeOS/Haiku Personality Boundary (`docs/plans/os2-haiku-personality-boundary.md`)
 
-**Status**: Active architectural boundary governing OS/2 Warp (`OS2-01..40`)
-and BeOS R5 / Haiku (`HKU-01..40`) work across `rt-series` (`i686rt`) and
-`hyper-linux` (`hl`).
+**Status** — The phase 1 and 2 CPU work has landed in `rt-series` and
+`i686rt`. The [ABI 1.3 header](../HOST-CONTRACT.md#45-g02-x86-for-class-a-i686-guests-abi-13)
+and `i686rt-slim` use a standalone mock for verification. The host-side
+milestones below remain separate. No live personality or HVF result is claimed.
+
+In `i686rt`, `make test-g02` runs hand-encoded instruction streams through
+the real decoder and mock host. On AArch64, 100,000 flat-to-16-bit round-trips
+compare interpreter and DBT registers, flags and return addresses at every
+service exit. The nested 386 and 286 gates return with zero ESP drift.
+These are synthetic thunk fixtures. Vendor binaries remain a host integration gate.
 
 **Reference suite**: the contract-first `v2` specification archived at
 `hyper-linux-goals/` (master DAG `personalities.goal`, milestone plan
@@ -101,16 +108,17 @@ Flat, fixed-layout, 16-byte aligned struct carrying exactly:
 
 - `i686rt` keeps the per-process shadow LDT (`ldt[8192]`, free bitmap,
   entries `0..31` pre-reserved under the Linux/Wine policy); `hl`
-  mirrors it for ordinal/DLL thunk synthesis. Sync is lazy: generation
-  counter per `modify_ldt` / tiled-synthesis batch, full copy only when
-  the counter moved since the last exit.
+  mirrors it for ordinal/DLL thunk synthesis. The translator pulls a
+  validated batch at BOOT and on
+  `A32H_DACT_SYNC_LDT`. The generation travels with each request. Implicit
+  tiles need no table copy and explicit entries take precedence.
 - `A32H_X86_FEAT_OS2_TILED_512M` capability bit: deterministic O(1)
-  tiled selector synthesis `(flat >> 13) | 7` (`OS2-09`). Each 16 KB
+  tiled selector synthesis `(flat >> 13) | 7` (`OS2-09`). Each 64 KiB
   tile of the bottom 512 MB arena maps to exactly one LDT selector;
-  `0:32` flat and `16:16` tiled views stay bijectively aliased, and
+  the offset is `flat & 0xffff`. Flat and tiled views stay aliased, and
   writes through either view are immediately visible through the other.
-- Under OS/2 personalities LDT slots `0..31` are unreserved (reserved
-  only under Linux/Wine), freeing the low tile range for `DosFlatToSel`.
+- `A32H_X86_FEAT_UNRESERVE_LDT_LOW32` releases slots `0..31`. Tiling
+  implies this feature. Linux keeps the Wine reservation.
 
 ### 3.3 Typed Exit Reasons
 
@@ -133,10 +141,11 @@ Flat, fixed-layout, 16-byte aligned struct carrying exactly:
 
 ### 3.4 AOT Cache Isolation
 
-The personality/ABI tag mixed into the persistent AOT cache key gains
-`I686_OS2` and `I686_HAIKU_X86GCC2` variants, so OS/2 `LX`, Haiku
-`x86_gcc2`, BeOS R5, and Linux `i686` translations never collide even
-for byte-identical code pages (segment bases differ).
+The v2 AOT block serializer checks both the personality tag (`I686_LINUX`,
+`I686_OS2` or `I686_HAIKU_X86GCC2`) and the full BOOT ABI hash. Hosts
+must assign distinct hashes to incompatible ABIs sharing a tag. The mock
+tests cross-personality rejection for identical code. The file cache backend
+remains outside this slice.
 
 ### 3.5 Standalone In-Process Mock Handler
 
@@ -165,12 +174,11 @@ Already implemented and frozen (evidence in `../i686rt/src/`):
   path (`[x20, w4, uxtw]` in `emit_mov.c`).
 
 Exactly 5 surgical deltas (all else is `hl` work):
-1. **`OS2-07`** — `FS:[0]` TIB bridge: populate OS/2 Warp 4 `TIB` /
-   `TIB2` / `PIB` layout at the `FS` base; zero-overhead JIT inline
-   `FS:[disp]` access on AArch64.
-2. **`OS2-08`** — Privileged descriptor-query instructions: `LAR`,
+1. **`OS2-07`** — The host populates the TIB. The translator installs
+   `initial_fs_base` and loads the per-thread base for `FS:[disp]`.
+2. **`OS2-08`** — User-mode descriptor queries include `LAR`,
    `LSL`, `VERR`, `VERW` plus segment-load validation against the
-   frozen descriptor cache (the model exists; the instructions are new).
+   frozen descriptor cache (the interpreter handles all four).
 3. **`OS2-10`** — 16-bit protected-mode decoder completion in the
    translator: honor `CS.D=0` (16-bit operand/address defaults),
    `SS.B=0` (`SP` wrap-around), `0x66`/`0x67` prefixes, and segment

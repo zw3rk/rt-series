@@ -1,5 +1,5 @@
 /*
- * include/a32host.h — Versioned host capability handshake ABI (A32H_ABI 1.0 / 1.1)
+ * include/a32host.h — Versioned host capability handshake ABI (A32H_ABI 1.0–1.3)
  *
  * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>, zw3rk pte. ltd.
  * SPDX-License-Identifier: Apache-2.0
@@ -33,6 +33,8 @@
 #define A32H_ABI_MINOR_TSO    1U
 #define A32H_ABI_MINOR_DARWIN 2U
 
+#define A32H_ABI_MINOR_X86_G02 3U
+
 #define A32H_DEV_PATH "/dev/a32host"
 
 /*
@@ -51,6 +53,9 @@
 #define A32H_CAP_FIXADE             (1ULL << 10) /* MIPS unaligned load/store fixup (ABI 1.1) */
 #define A32H_CAP_SOFT_TLB_256M      (1ULL << 11) /* 256 MiB Regime A2 Soft-TLB supported (ABI 1.1) */
 #define A32H_CAP_DARWIN_PERSONALITY (1ULL << 12) /* Host-driven 32-bit Darwin/XNU personality (ABI 1.2) */
+
+#define A32H_CAP_X86_G02            (1ULL << 13) /* X86_BOOT + X86_TRAP */
+#define A32H_CAP_X86_SYNC_LDT       (1ULL << 14) /* X86_SYNC_LDT */
 
 /*
  * Linux-compatible `_IOR('a', 0x01, struct a32h_info)` encoding:
@@ -100,7 +105,7 @@ _Static_assert(sizeof(a32h_proc_t) == 64, "a32h_proc_t must be 64 bytes");
 
 typedef struct a32h_info {
     uint16_t abi_major;        /* A32H_ABI_MAJOR (1) */
-    uint16_t abi_minor;        /* A32H_ABI_MINOR (0 or 1) */
+    uint16_t abi_minor;        /* provider minor version */
     uint32_t flags;            /* reserved, 0 */
     uint64_t caps;             /* A32H_CAP_* bitmask */
     uint64_t window_hint;      /* preferred G (e.g. 0x100000000ULL), 0 = none */
@@ -135,6 +140,8 @@ _Static_assert(sizeof(a32h_info_t) == 256, "a32h_info_t must be exactly 256 byte
 #define A32H_DEXIT_BKPT        3U /* Breakpoint / Darwin __builtin_trap / PPC trap */
 #define A32H_DEXIT_ILLEGAL     4U /* Undefined / illegal instruction */
 #define A32H_DEXIT_THREAD_EXIT 5U /* Worker pthread exiting */
+
+#define A32H_DEXIT_INTERRUPT   6U /* Async stop or quiescence */
 
 /* Fault access kind (`fault_kind`) */
 #define A32H_DFAULT_READ  0U
@@ -240,5 +247,144 @@ _Static_assert(sizeof(a32h_darwin_trap_t) == 128, "a32h_darwin_trap_t must be 12
 /* Optional in-process handler hook for standalone host unit-testing of G02
  * without requiring `/dev/a32host` or Hypervisor.framework. */
 typedef int (*a32h_darwin_handler_fn)(void *opaque, unsigned long req, void *arg);
+
+/* A32H_ABI 1.3 — G02-x86. Reuses DEXIT, DFAULT and DACT above. */
+#define A32H_ARCH_I686         3U /* EM_386 / i386 32-bit + 16-bit protected mode */
+
+#define A32H_X86_BOOT          0xc0806107UL /* _IOWR('a', 0x07, a32h_x86_boot_t) (128 B) */
+#define A32H_X86_TRAP          0xc0806108UL /* _IOWR('a', 0x08, a32h_x86_trap_t) (128 B) */
+#define A32H_X86_SYNC_LDT      0xc0406109UL /* _IOWR('a', 0x09, a32h_x86_ldt_sync_t) (64 B) */
+
+/* Feature flags in a32h_x86_boot_t.x86_features. */
+#define A32H_X86_FEAT_UNRESERVE_LDT_LOW32 (1U << 0) /* Allow LDT slots 0..31 (OS/2) */
+#define A32H_X86_FEAT_OS2_TILED_512M      (1U << 1) /* Synthesize LDT ((flat>>13)|7) on demand */
+#define A32H_X86_FEAT_HAIKU_INT63         (1U << 2) /* Route INT 0x63 / commpage sysenter as SVC_TRAP */
+#define A32H_X86_FEAT_OS2_TRAP_GATE       (1U << 3) /* Route INT 0x81 & host call-gate descriptors as SVC_TRAP */
+
+#define A32H_X86_F_VM86  (1U << 5) /* state_flags, above A32H_DSTATE_* */
+#define A32H_X86_F_TILED (1U << 6)
+#define A32H_X86_LDT_PRESENT   1U
+#define A32H_X86_LDT_GRANULAR  2U
+#define A32H_X86_LDT_SYSTEM    4U
+#define A32H_X86_LDT_HOST_GATE 8U
+#define A32H_X86_LDT_REPLACE   1U /* sync.flags */
+#define A32H_DACT_SYNC_LDT (1U << 6) /* pull changed entries before resuming */
+#define A32H_X86_CALL_GATE 0xffU
+#define A32H_X86_INT_HAIKU 0x63U /* Haiku INT 0x63 (vector 99) / commpage sysenter */
+#define A32H_X86_INT_OS2 0x81U   /* OS/2 INT 0x81 */
+
+typedef struct a32h_x86_ldt_entry {
+    /* Gates encode target selector in base, offset in limit and 0..31
+     * words (type 4) or dwords (type 12) in d_bit. */
+    uint32_t base;
+    uint32_t limit;   /* byte limit (post-G expansion) */
+    uint8_t  type;    /* 4-bit SDM type (code/data, or 0x4/0xC call gate when system=1) */
+    uint8_t  dpl;
+    uint8_t  d_bit;   /* 1 = 32-bit (D/B=1), 0 = 16-bit (D/B=0); param_count for call gates */
+    uint8_t  flags;   /* bit0=present, bit1=granularity, bit2=system, bit3=host_gate_trap */
+    uint16_t selector;/* LDT index (0..8191) */
+    uint16_t gate_id; /* host gate/ordinal dispatch cookie when host_gate_trap=1 */
+} a32h_x86_ldt_entry_t; /* 16 bytes */
+
+typedef struct a32h_x86_ldt_sync {
+    uint64_t entries_ptr; /* host/translator VA of a32h_x86_ldt_entry_t[count] */
+    uint32_t count;
+    uint32_t flags;       /* bit0 = replace_all, 0 = incremental upsert */
+    uint32_t capacity;    /* in: translator-owned buffer length in entries */
+    uint32_t generation;  /* in/out: last applied / new host generation */
+    uint8_t  _reserved[40];
+} a32h_x86_ldt_sync_t; /* 64 bytes */
+
+typedef struct a32h_x86_boot {
+    uint32_t arch;                 /* A32H_ARCH_I686 (3) */
+    uint32_t abi_minor;            /* A32H_ABI_MINOR_X86_G02 (3) */
+    uint64_t window_base;          /* in: translator guest window base G */
+    uint64_t vmap_ptr;             /* in: VA of a32h_darwin_vmap_t[vmap_cap] */
+    uint32_t vmap_cap;
+    uint32_t vmap_count;           /* out */
+    uint32_t entry_eip;            /* out */
+    uint32_t entry_esp;            /* out */
+    uint32_t entry_eflags;         /* out (default 0x202) */
+    uint32_t x86_features;         /* out: A32H_X86_FEAT_* */
+    uint32_t initial_fs_base;      /* out: OS/2 TIB linear VA (or 0) */
+    uint32_t initial_gs_base;      /* out: Haiku TLS linear VA (or 0) */
+    uint16_t initial_cs;           /* out: 0 = default flat 32-bit CS */
+    uint16_t initial_ss;           /* out: 0 = default flat 32-bit SS */
+    uint16_t initial_ds;           /* out */
+    uint16_t initial_es;           /* out */
+    uint16_t initial_fs;           /* out */
+    uint16_t initial_gs;           /* out */
+    uint32_t initial_tid;          /* out (offset 68..71) */
+    uint64_t aot_personality_hash; /* out (offset 72..79) */
+    uint8_t  _reserved[48];        /* offset 80..127: total 128 bytes */
+} a32h_x86_boot_t;
+
+typedef struct a32h_x86_cpu_state {
+    _Alignas(16) uint32_t gpr[8];         /* 0x000..0x01f: EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI */
+    uint32_t eip;            /* 0x020: edit to redirect execution */
+    uint32_t next_eip;       /* 0x024: default resume address */
+    uint32_t eflags;         /* 0x028 */
+    uint16_t seg_sel[6];     /* 0x02c..0x037: ES, CS, SS, DS, FS, GS */
+    uint32_t seg_base[6];    /* 0x038..0x04f */
+    uint32_t seg_limit[6];   /* 0x050..0x067 */
+    uint8_t  seg_flags[6];   /* 0x068..0x06d: D/B, P, type[5:2], DPL[7:6] */
+    uint8_t  cs_d;           /* 0x06e */
+    uint8_t  ss_b;           /* 0x06f */
+    uint32_t tls_fs_base; /* 0x070: authoritative FS base */
+    uint32_t tls_gs_base; /* 0x074: authoritative GS base */
+    uint16_t fcw;            /* 0x078 */
+    uint16_t fsw;            /* 0x07a */
+    uint16_t ftw;            /* 0x07c */
+    uint16_t fop;            /* 0x07e */
+    uint32_t mxcsr;          /* 0x080 */
+    uint32_t state_flags;    /* 0x084: A32H_DSTATE_FP_VALID / VEC_VALID / DIRTY */
+    uint64_t _pad_simd;      /* 0x088..0x08f: 16-byte align st/xmm */
+    uint8_t  st[8][16];      /* 0x090..0x10f: 80-bit x87 regs padded to 16 B */
+    uint8_t  xmm[8][16];     /* 0x110..0x18f: SSE XMM0..XMM7 */
+    uint32_t gate_arg_bytes; /* input only, little-endian caller stack image */
+    uint8_t  gate_args[124];
+    uint8_t  _reserved[496]; /* 0x210..0x3ff: total 1024 bytes */
+} a32h_x86_cpu_state_t;
+
+typedef struct a32h_x86_trap {
+    uint32_t arch;            /* 0x00: A32H_ARCH_I686 */
+    uint32_t tid;             /* 0x04 */
+    uint32_t exit_reason;     /* 0x08: A32H_DEXIT_* */
+    uint32_t trap_vector;     /* 0x0c: INT vector (0x81 OS/2, 0x63 Haiku, 0xFF call-gate) */
+    uint32_t trap_cookie;     /* 0x10: ordinal / gate_id cookie */
+    uint32_t fault_va;        /* 0x14: linear fault VA (#PF CR2 or faulting EA) */
+    uint32_t fault_kind;      /* 0x18: A32H_DFAULT_READ/WRITE/EXEC */
+    uint32_t fault_is_prot;   /* 0x1c: 1 = protection/guard page, 0 = unmapped */
+    uint32_t x86_trapno;      /* 0x20: 0=#DE, 6=#UD, 11=#NP, 12=#SS, 13=#GP, 14=#PF */
+    uint32_t x86_errcode;     /* 0x24: selector error code or #PF error bits */
+    uint64_t cpu_state_ptr;   /* 0x28..0x2f: VA of a32h_x86_cpu_state_t */
+    uint32_t reply_action;    /* 0x30: A32H_DACT_* bitmask */
+    int32_t  exit_status;     /* 0x34 */
+    uint32_t flush_va;        /* 0x38 */
+    uint32_t flush_len;       /* 0x3c */
+    uint32_t prot_va;         /* 0x40 */
+    uint32_t prot_len;        /* 0x44 */
+    uint32_t prot_flags;      /* 0x48 */
+    uint32_t spawn_tid;       /* 0x4c */
+    uint32_t spawn_eip;       /* 0x50 */
+    uint32_t spawn_esp;       /* 0x54 */
+    uint32_t spawn_eax;       /* 0x58 */
+    uint32_t spawn_fs_base;   /* 0x5c */
+    uint32_t spawn_gs_base;   /* 0x60 */
+    uint32_t fault_selector;       /* 0x64: full selector (error code omits RPL) */
+    uint8_t  _reserved[24];   /* 0x68..0x7f: total 128 bytes */
+} a32h_x86_trap_t;
+
+_Static_assert(sizeof(a32h_x86_ldt_entry_t) == 16, "x86 LDT entry must be 16 bytes");
+_Static_assert(sizeof(a32h_x86_ldt_sync_t) == 64, "x86 LDT sync must be 64 bytes");
+_Static_assert(sizeof(a32h_x86_boot_t) == 128, "x86 boot must be 128 bytes");
+_Static_assert(sizeof(a32h_x86_cpu_state_t) == 1024, "x86 cpu state must be 1024 bytes");
+_Static_assert(sizeof(a32h_x86_trap_t) == 128, "x86 trap must be 128 bytes");
+_Static_assert(_Alignof(a32h_x86_cpu_state_t) == 16, "x86 cpu state must be 16-byte aligned");
+
+/* Same synchronous buffer lifetime as G02. The caller owns every
+ * pointed-to array and passes the architecture even for SYNC_LDT. */
+typedef int (*a32h_trap_handler_fn)(void *opaque, uint32_t arch,
+                                    unsigned long req, void *arg);
 
 #endif /* A32HOST_H */

@@ -35,6 +35,22 @@ _Static_assert(offsetof(a32h_darwin_cpu_state_t, fpr) == 0x0b0, "fpr at 0x0b0");
 _Static_assert(offsetof(a32h_darwin_cpu_state_t, vr) == 0x1b0, "vr at 0x1b0");
 _Static_assert(sizeof(a32h_darwin_trap_t) == 128, "a32h_darwin_trap_t is 128 B");
 
+/* G02-x86 extends the 1.x requests without moving any Darwin fields. */
+_Static_assert(A32H_ABI_MINOR_X86_G02 == 3 && A32H_ARCH_I686 == 3, "x86 version");
+_Static_assert(A32H_X86_BOOT == 0xc0806107UL, "x86 BOOT");
+_Static_assert(A32H_X86_TRAP == 0xc0806108UL, "x86 TRAP");
+_Static_assert(A32H_X86_SYNC_LDT == 0xc0406109UL, "x86 SYNC_LDT");
+_Static_assert(offsetof(a32h_x86_boot_t, initial_fs_base) == 48, "FS base");
+_Static_assert(offsetof(a32h_x86_boot_t, initial_gs_base) == 52, "GS base");
+_Static_assert(offsetof(a32h_x86_boot_t, aot_personality_hash) == 72, "AOT key");
+_Static_assert(offsetof(a32h_x86_cpu_state_t, seg_sel) == 0x2c, "selectors");
+_Static_assert(offsetof(a32h_x86_cpu_state_t, tls_fs_base) == 0x70, "FS TLS");
+_Static_assert(offsetof(a32h_x86_cpu_state_t, st) == 0x90, "x87 registers");
+_Static_assert(offsetof(a32h_x86_cpu_state_t, xmm) == 0x110, "XMM registers");
+_Static_assert(offsetof(a32h_x86_cpu_state_t, gate_args) == 0x194, "gate arguments");
+_Static_assert(offsetof(a32h_x86_trap_t, cpu_state_ptr) == 40, "trap CPU pointer");
+_Static_assert(offsetof(a32h_x86_trap_t, reply_action) == 48, "trap reply");
+
 /* --------------------------------------------------------------------------
  * 2. i386 Linux UAPI _fpstate_32 layout (arch/x86/include/uapi/asm/sigcontext.h)
  *    624 bytes total (pure FXSR mode: status = sw, magic = 0x0000 = X86_FXSR_MAGIC;
