@@ -185,7 +185,7 @@ check_parity_categories() {
             if (a == "lp64d") return "loongarch64"
             if (a == "ppc64le" || a == "ppc64le-elfv2" || a == "elfv2") return "ppc64le"
             if (a == "ppc64" || a == "elfv1" || a == "ppc64be" || a == "ppc64be-elfv1") return "ppc64"
-            if (a ~ /^s390x/) return "s390x"
+            if (a == "s390x-linux-gnu" || a == "s390x-linux-musl") return "s390x"
             if (a == "n64le") return "mips64el"
             if (a == "n64be") return "mips64eb"
             if (a == "v8") return "sparc32"

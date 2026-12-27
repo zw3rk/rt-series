@@ -389,6 +389,17 @@ run_stressng_suite() {
     done
 }
 
+# Compare the command and arguments that grind_run_guest will actually split.
+# A single translator executable can select different engines via its flags.
+gcc_wrapper_key() {
+    # shellcheck disable=SC2086
+    set -- $1
+    [ "$#" -gt 0 ] || return 0
+    _gw_cmd=$(command -v "$1" 2>/dev/null || printf '%s' "$1")
+    shift
+    printf '%s' "$_gw_cmd${*:+ $*}"
+}
+
 run_gcc_torture_suite() {
     echo "== Grind [$CURRENT_ARCH]: gcc.c-torture/execute (same-binary differential, -ffp-contract=off) =="
     _dir="${GCC_TORTURE_DIR:-}"
@@ -401,7 +412,18 @@ run_gcc_torture_suite() {
         grind_skip "gcc-torture" "compiler '$_cc' for $CURRENT_ARCH not on PATH"
         return 0
     fi
-    if [ "$CURRENT_ARCH" != "host" ] && { [ -z "${GRIND_INTERP:-}" ] || [ -z "${GRIND_DBT:-}" ]; }; then
+    _gcc_interp=$(gcc_wrapper_key "$GRIND_INTERP")
+    _gcc_dbt=$(gcc_wrapper_key "$GRIND_DBT")
+    _gcc_qemu=$(gcc_wrapper_key "$GRIND_QEMU")
+    if [ -n "$_gcc_interp" ] && [ "$_gcc_interp" = "$_gcc_dbt" ]; then
+        grind_fail "gcc-torture" "GRIND_INTERP and GRIND_DBT must be distinct"
+        return 0
+    fi
+    if [ -n "$GRIND_QEMU" ] && { [ -z "$_gcc_qemu" ] || [ "$_gcc_qemu" = "$_gcc_interp" ] || [ "$_gcc_qemu" = "$_gcc_dbt" ]; }; then
+        grind_fail "gcc-torture" "GRIND_QEMU must be an independent oracle distinct from both engines"
+        return 0
+    fi
+    if [ "$CURRENT_ARCH" != "host" ] && { [ -z "$_gcc_interp" ] || [ -z "$_gcc_dbt" ]; }; then
         grind_skip "gcc-torture" "translator wrappers (GRIND_INTERP + GRIND_DBT) missing for $CURRENT_ARCH ($BACKEND)"
         return 0
     fi

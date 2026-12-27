@@ -436,6 +436,11 @@ check_bench_output() {
     return 0
 }
 
+# Linux and QEMU mount the projects directory read-only at /p.
+bench_container_path() {
+    printf '/p/%s\n' "${1#"$PROJECTS_DIR"/}"
+}
+
 # Returns: 0 = PASS, 1 = FAIL, 2 = SKIP
 run_one_target() {
     local suite_mode="$1"   # smoke | full
@@ -506,12 +511,11 @@ run_one_target() {
                 return 2
             fi
             local cname="rt-bench-linux-${arch}-$$"
-            local c_lrt="/p/${lrt#$PROJECTS_DIR/}"
-            local c_guest="/p/rt-series/_build/bench/$(basename "$guest_bin")"
-            local cmd_prefix
-            cmd_prefix="$(rt_format_cmd_prefix "$repo" "$ENGINE" "$c_lrt")"
-            # shellcheck disable=SC2206
-            local rt_cmd=($cmd_prefix "$c_guest")
+            local c_lrt c_guest rt_flags
+            c_lrt="$(bench_container_path "$lrt")"
+            c_guest="$(bench_container_path "$guest_bin")"
+            read -r -a rt_flags <<< "$(rt_format_cmd_prefix "$repo" "$ENGINE" "")"
+            local rt_cmd=("$c_lrt" "${rt_flags[@]}" "$c_guest")
             if [ "$repo" = a32rt ]; then rt_cmd+=("$c_guest"); fi
             if [ -n "$guest_flag" ]; then
                 rt_cmd+=("$guest_flag")
@@ -549,7 +553,7 @@ run_one_target() {
             local cname="rt-bench-qemu-${arch}-$$"
             local out=""
             local rc=0
-            local qargs=("$qbin" "/p/rt-series/_build/bench/$(basename "$guest_bin")")
+            local qargs=("$qbin" "$(bench_container_path "$guest_bin")")
             if [ -n "$guest_flag" ]; then
                 qargs+=("$guest_flag")
             fi

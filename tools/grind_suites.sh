@@ -23,18 +23,32 @@ grind_skip() {
     echo "SKIP [$CURRENT_ARCH/$1]: $2"
 }
 
-yaml_bogo_ops() {
-    awk '
-        /bogo-ops:/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) { print $i; exit } }
-        /bogo_ops:/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) { print $i; exit } }
-    ' "$1" 2>/dev/null | head -n 1
-}
-
-yaml_has_verify_failure() {
-    if grep -Ei 'verify[_ -]?fail(ed)?:[[:space:]]*[1-9]' "$1" >/dev/null 2>&1; then return 0; fi
-    if grep -Ei 'failed:[[:space:]]*[1-9]' "$1" >/dev/null 2>&1; then return 0; fi
-    if grep -Ei 'errors?:[[:space:]]*[1-9]' "$1" >/dev/null 2>&1; then return 0; fi
-    return 1
+# Each report covers one stressor. Read all its integer counters before
+# publishing a count, including any failure records after the metrics.
+verified_stress_ops() {
+    LC_ALL=C awk '
+        {
+            sub(/^[[:space:]]*(-[[:space:]]+)?/, "")
+            key = tolower($0)
+            if (key !~ /^(bogo[-_]ops|verify[_ -]?fail(ed)?|failed|errors?)[[:space:]]*:/) next
+            sub(/^[^:]*:/, "")
+            sub(/[[:space:]]+#.*/, "")
+            sub(/^[[:space:]]+/, "")
+            sub(/[[:space:]]+$/, "")
+            if ($0 !~ /^[0-9]+$/) { bad = 1; exit }
+            # Compare decimal strings exactly, even beyond awk integer precision.
+            sub(/^0+/, "")
+            if (key ~ /^bogo/) {
+                if (!length || (seen && ("x" ops != "x" $0))) { bad = 1; exit }
+                ops = $0
+                seen = 1
+            } else if (length) { bad = 1; exit }
+        }
+        END {
+            if (bad || !seen) exit 1
+            print ops
+        }
+    ' "$1"
 }
 
 # One stressor passes only if every executed engine independently verified
@@ -52,13 +66,8 @@ check_stress_reports() {
             grind_fail "stress-ng" "--$_stress_name missing or empty ${_report##*/}"
             return 0
         fi
-        if yaml_has_verify_failure "$_report"; then
-            grind_fail "stress-ng" "--$_stress_name verification failure in ${_report##*/}"
-            return 0
-        fi
-        _bogo=$(yaml_bogo_ops "$_report")
-        if ! [ "${_bogo:-0}" -gt 0 ] 2>/dev/null; then
-            grind_fail "stress-ng" "--$_stress_name bogo_ops missing or 0 in ${_report##*/}"
+        if ! _bogo=$(verified_stress_ops "$_report"); then
+            grind_fail "stress-ng" "--$_stress_name invalid counters or verification failure in ${_report##*/}"
             return 0
         fi
         _stress_ops="${_stress_ops:+$_stress_ops,}$_bogo"
@@ -469,14 +478,13 @@ run_lmbench_suite() {
                     set -- -P 1 "$_lm_pf"
                     ;;
             esac
-            # shellcheck disable=SC2086
             if [ "$CURRENT_ARCH" != "host" ] && [ -n "${GRIND_INTERP:-}" ] && [ -n "${GRIND_DBT:-}" ] && [ "${GRIND_INTERP}" != "${GRIND_DBT}" ]; then
-                if grind_run_guest 120 "$GRIND_INTERP" "$_b" "$@" >"$grind_tmp/lm.log" 2>&1; then
+                if grind_run_guest 120 "$GRIND_INTERP" "$_b" "$@" >"$grind_tmp/lm_interp.log" 2>&1; then
                     _lmi=0
                 else
                     _lmi=$?
                 fi
-                if grind_run_guest 120 "$GRIND_DBT" "$_b" "$@" >"$grind_tmp/lm.log" 2>&1; then
+                if grind_run_guest 120 "$GRIND_DBT" "$_b" "$@" >"$grind_tmp/lm_dbt.log" 2>&1; then
                     _lmd=0
                 else
                     _lmd=$?
@@ -485,10 +493,12 @@ run_lmbench_suite() {
                     grind_fail "lmbench" "$_t interp exit=$_lmi vs dbt exit=$_lmd"
                 elif [ "$_lmi" -ne 0 ]; then
                     grind_fail "lmbench" "$_t exited non-zero or timed out (both engines agree)"
-                elif [ -s "$grind_tmp/lm.log" ]; then
-                    grind_pass "lmbench" "$_t completed (interp-vs-dbt exit match)"
+                elif [ ! -s "$grind_tmp/lm_interp.log" ]; then
+                    grind_fail "lmbench" "$_t empty interpreter output"
+                elif [ ! -s "$grind_tmp/lm_dbt.log" ]; then
+                    grind_fail "lmbench" "$_t empty DBT output"
                 else
-                    grind_fail "lmbench" "$_t empty output"
+                    grind_pass "lmbench" "$_t completed (interp-vs-dbt exit match)"
                 fi
             elif grind_run_guest 120 "$_wrap" "$_b" "$@" >"$grind_tmp/lm.log" 2>&1; then
                 if [ -s "$grind_tmp/lm.log" ]; then
@@ -538,7 +548,8 @@ run_lmbench_suite() {
     else
         grind_skip "lmbench" "bw_mmap not built"
     fi
-    rm -f "$grind_tmp/lm.log" "$grind_tmp/lm_bw.log" "$grind_tmp/lm_bw_i" "$grind_tmp/lm_bw_d"
+    rm -f "$grind_tmp/lm.log" "$grind_tmp/lm_interp.log" "$grind_tmp/lm_dbt.log" \
+        "$grind_tmp/lm_bw.log" "$grind_tmp/lm_bw_i" "$grind_tmp/lm_bw_d"
 }
 
 # Run a compiled differential binary against an independent reference oracle

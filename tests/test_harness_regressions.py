@@ -50,6 +50,13 @@ class Harness(unittest.TestCase):
         path.chmod(0o700)
         return path
 
+    def harness_copy(self, checkout, *scripts):
+        tools = checkout / "tools"
+        tools.mkdir(parents=True)
+        for script in (*scripts, "remote_bench_common.sh"):
+            shutil.copy2(Path("tools") / script, tools)
+        return tools / scripts[0]
+
     def test_uniform_inventory(self):
         # Cache selection only inspects mode and mtime. Keep these fixtures
         # isolated from the actual guest inventory used by test-e2e.
@@ -323,6 +330,40 @@ wait
                                        rc=1).endswith(b"\tFAIL\n"))
         self.shell(parse, "full", data=smoke, rc=1)
 
+    def test_benchmark_worktree_paths(self):
+        # Exercise the path mapper without requiring a Docker daemon.
+        source = Path("tools/bench_harness.sh").read_text()
+        mapper = re.search(r"(?ms)^bench_container_path\(\) \{.*?^\}", source)[0]
+        projects = self.tmp / "projects [local]"
+        standard = projects / "rt-series/_build/bench/bench-sparc32-smoke"
+        lane = projects / "rt-series lane/_build/bench/bench-sparc32-smoke"
+        for guest in (standard, lane):
+            guest.parent.mkdir(parents=True)
+            shutil.copy2("_build/bench_host", guest)
+            if guest == lane:
+                shutil.copyfile(shutil.which("false"), standard)
+            path = self.command("bash", "-eu", "-c", mapper +
+                                '\nPROJECTS_DIR=$1; bench_container_path "$2"',
+                                "check", projects, guest).decode().rstrip("\n")
+            self.assertEqual(path, "/p/" + str(guest.relative_to(projects)))
+            selected = projects / Path(path).relative_to("/p")
+            self.assertIn(b" ALL_PASS\n", self.command(selected, "--smoke"))
+
+    @unittest.skipUnless(os.getenv("RT_TEST_DOCKER") == "1", "requires local Linux guests")
+    def test_benchmark_linux_worktree(self):
+        for name in ("rt-series", "rt-series lane"):
+            root = self.tmp / name
+            harness = self.harness_copy(root, "bench_harness.sh")
+            for binary in ("rt-linux/i686rt", "bench/bench-i686"):
+                dest = root / "_build" / binary
+                dest.parent.mkdir(parents=True)
+                shutil.copy2(Path("_build") / binary, dest)
+            out = self.command("bash", harness, "smoke", "--target", "linux", "--arch", "i686")
+            self.assertIn(b"PASS [linux/i686/dbt]", out)
+            if name == "rt-series":
+                # A stale lookup in the next run would execute TCG.
+                shutil.copy2("_build/uniform/i686/smoke_tcg", root / "_build/bench/bench-i686")
+
     def test_native_contract(self):
         def check(script):
             return contract("local", "/bin/sh", [b"G02-I686 OK"], "-c", script)
@@ -399,16 +440,99 @@ finish_testfloat_results "$1" "$2"''' + CHECK_COUNTS
         for i, report in enumerate(reports):
             report.write_text(f"bogo-ops: {i+2}\nfailed: 0\n")
         self.assertIn(b"bogo_ops=2,3", self.shell(cmd, *reports))
+        reports[0].write_text("metrics:\n  - bogo_ops: 002 # count\n    failed: 00\n"
+                              "    bogo-ops: 2\n    # errors: 1\n    not-failed: 1\n")
+        self.assertIn(b"bogo_ops=2,3", self.shell(cmd, *reports))
         for report in reports:
             good = report.read_text()
             for bad in (None, "", "bogo_ops: 0", good + "failed: 1",
-                        good + "verify_fail: 2", good + "errors: 1"):
+                        good + "verify_fail: 2", good + "errors: 1",
+                        "# bogo-ops: 5\nbogo-ops: 0", "  # bogo_ops: 5",
+                        "not-bogo-ops: 9", "note: bogo-ops: 5", "bogo_ops: bad 5",
+                        "bogo_ops: 0 # 8", "bogo_ops: 4 5", "bogo-ops: 5.0",
+                        good + "failed: 01", good + "  - verify-failed: 0001",
+                        good + "VERIFY FAIL: 001", good + "errors: 01",
+                        good + "failed: -1", good + "error: bad", good + "errors: 0 1",
+                        good + "bogo-ops: 0", good + "bogo_ops: 6",
+                        "bogo-ops: 9007199254740992\nbogo_ops: 9007199254740993"):
                 if bad is None:
                     report.unlink()
                 else:
                     report.write_text(bad)
                 self.shell(cmd, *reports, rc=1)
             report.write_text(good)
+
+    def test_gcc_differential_wrappers(self):
+        runner = self.harness_copy(self.tmp, "run_grind.sh", "grind_suites.sh")
+        trace = self.tmp / "trace"
+        self.env.update(GCC_TORTURE_DIR=str(self.tmp), GRIND_CC=os.getenv("CC", "cc"),
+                        TRACE=str(trace))
+        # A native C probe records every actual invocation of the same binary.
+        (self.tmp / "probe.c").write_text("""
+#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+    FILE *f = fopen(getenv("TRACE"), "a");
+    if (!f || fprintf(f, "%s\\n", getenv("ROLE")) < 0 || fclose(f)) return 1;
+    return puts("done") < 0;
+}
+""")
+        i, d, q = ("env ROLE=" + role for role in ("interp", "dbt", "oracle"))
+        for interp, dbt, oracle, allow, expected in (
+                (i, d, q, "0", ["oracle", "interp", "dbt"]),
+                (i, d, "", "1", ["interp", "dbt"]),
+                (i, i, i, "0", []), (i, i, q, "0", []), (i, i, "", "1", []),
+                (i, d, i, "0", []), (i, d, d, "1", []),
+                (i, " env  ROLE=interp ", "", "1", []),
+                (i, d, shutil.which("env") + " ROLE=dbt", "0", [])):
+            with self.subTest(interp=interp, dbt=dbt, oracle=oracle):
+                trace.write_text("")
+                self.env.update(GRIND_INTERP=interp, GRIND_DBT=dbt, GRIND_QEMU=oracle,
+                                GRIND_ALLOW_NO_ORACLE=allow)
+                out = self.command("sh", runner, "nightly", "--arch", "i686rt",
+                                   "--suite", "gcc-torture", rc=0 if expected else 1)
+                self.assertEqual(trace.read_text().splitlines(), expected * 2)
+                self.assertIn(b"pass=2 fail=0" if expected else b"pass=0 fail=1", out)
+
+    def test_lmbench_latency_output(self):
+        runner = self.harness_copy(self.tmp, "run_grind.sh", "grind_suites.sh")
+        self.env["LMBENCH_DIR"] = str(self.tmp)
+        (self.tmp / "bin").mkdir()
+        # Time real calls and emit the measurement on stderr like lmbench.
+        self.compile_probe("""
+#include <stdio.h>
+#include <time.h>
+#include <unistd.h>
+int main(void) {
+    clock_t start = clock();
+    for (int i = 0; i < 10000; i++) (void)getpid();
+    return fprintf(stderr, "%ld ticks\\n", (long)(clock() - start)) < 0;
+}
+""", "-o", self.tmp / "bin/lat_syscall")
+        silent = str(self.executable("silent", 'exec "$@" >/dev/null 2>&1'))
+        for interp, dbt, rc in (("env ROLE=i", "env ROLE=d", 0),
+                                (silent, "env ROLE=d", 1), ("env ROLE=i", silent, 1)):
+            self.env.update(GRIND_INTERP=interp, GRIND_DBT=dbt)
+            out = self.command("sh", runner, "nightly", "--arch", "i686rt",
+                               "--suite", "lmbench", rc=rc)
+            self.assertIn(b"pass=0 fail=1" if rc else b"pass=1 fail=0", out)
+
+    def test_s390x_parity_abi(self):
+        source = Path("tools/run_catalogue.sh").read_text()
+        check = source[source.index("required_repo_abis()"):source.index("\n# check_uniform_guests:")]
+        check += '\ncheck_parity_categories "$1" s390xrt qualify'
+        log = self.tmp / "parity.log"
+        categories = "p3-torture tcg-smoke dyn-pie t1-busybox t2-core t3-system t4-compiler"
+        for abi, rc in (("s390x", 0), ("s390x-linux-gnu", 0), ("s390x-linux-musl", 0),
+                        ("s390x-invalid", 1), ("s390xjunk", 1), ("s390x-linux-gnu-extra", 1)):
+            with self.subTest(abi=abi):
+                log.write_text("".join(
+                    f"PARITY_ROW\ts390xrt\t{abi}\tlinux\t{cat}\t{engine}\tPASS\n"
+                    for cat in categories.split() for engine in ("interp", "dbt")))
+                out = self.shell("exec 2>&1\n" + check, log, rc=rc)
+                if rc:
+                    self.assertIn(b"s390x/interp/p3-torture", out)
+                    self.assertIn(b"s390x/dbt/t4-compiler", out)
 
     def test_frozen_wire_mutations(self):
         header = Path("include/a32host.h").read_text()
