@@ -27,6 +27,7 @@
 #define _DARWIN_C_SOURCE 1
 #endif
 
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <setjmp.h>
@@ -102,14 +103,16 @@ static uintptr_t load_got_addr(void)
 static void fault_handler(int signo, siginfo_t *info, void *ctx)
 {
     (void)ctx;
+    if (!g_armed) {
+        _exit(128 + signo);
+    }
+    g_armed = 0;
     g_got_signo = signo;
     if (info != NULL) {
         g_got_code = info->si_code;
         store_got_addr((uintptr_t)info->si_addr);
     }
-    if (g_armed) {
-        siglongjmp(g_jmp, 1);
-    }
+    siglongjmp(g_jmp, 1);
 }
 
 static void count_handler(int signo, siginfo_t *info, void *ctx)
@@ -172,12 +175,12 @@ static void t_segfault(void)
         tcg_fail("segfault", "munmap failed");
         return;
     }
-    g_armed = 1;
     g_got_signo = 0;
     g_got_code = 0;
     store_got_addr(0);
     if (sigsetjmp(g_jmp, 1) == 0) {
-        volatile unsigned char c = p[0];
+        g_armed = 1;
+        volatile unsigned char c = *(volatile unsigned char *)p;
         (void)c;
         g_armed = 0;
         tcg_fail("segfault", "unmapped read did not trap");
@@ -214,12 +217,12 @@ static void t_prot_none(void)
         munmap(p, len);
         return;
     }
-    g_armed = 1;
     g_got_signo = 0;
     g_got_code = 0;
     store_got_addr(0);
     if (sigsetjmp(g_jmp, 1) == 0) {
-        volatile unsigned char c = p[0];
+        g_armed = 1;
+        volatile unsigned char c = *(volatile unsigned char *)p;
         (void)c;
         g_armed = 0;
         tcg_fail("prot-none", "PROT_NONE read did not trap");
@@ -238,8 +241,9 @@ static void t_prot_none(void)
         munmap(p, len);
         return;
     }
-    p[0] = 0xA5;
-    if (p[0] != 0xA5) {
+    volatile unsigned char *restored = p;
+    restored[0] = 0xA5;
+    if (restored[0] != 0xA5) {
         tcg_fail("prot-none", "restored page mismatch");
         munmap(p, len);
         return;
@@ -288,11 +292,11 @@ static void t_test_mmap(void)
     }
     /* RX page stays readable: an unexpected trap fails instead of looping
      * on the faulting instruction. */
-    g_armed = 1;
     g_got_signo = 0;
     g_got_code = 0;
     store_got_addr(0);
     if (sigsetjmp(g_jmp, 1) == 0) {
+        g_armed = 1;
         volatile unsigned char c = *(volatile unsigned char *)(p + ps);
         g_armed = 0;
         if (c != 0x22) {
@@ -307,11 +311,11 @@ static void t_test_mmap(void)
         return;
     }
     /* RO page stays readable. */
-    g_armed = 1;
     g_got_signo = 0;
     g_got_code = 0;
     store_got_addr(0);
     if (sigsetjmp(g_jmp, 1) == 0) {
+        g_armed = 1;
         volatile unsigned char c = *(volatile unsigned char *)(p + ps * 2u);
         g_armed = 0;
         if (c != 0x33) {
@@ -326,11 +330,11 @@ static void t_test_mmap(void)
         return;
     }
     /* RX write must fault with the fault address inside the RX page. */
-    g_armed = 1;
     g_got_signo = 0;
     g_got_code = 0;
     store_got_addr(0);
     if (sigsetjmp(g_jmp, 1) == 0) {
+        g_armed = 1;
         *(volatile unsigned char *)(p + ps) = 0xAA;
         g_armed = 0;
         tcg_fail("test-mmap", "RX sub-page write did not trap");
@@ -350,11 +354,11 @@ static void t_test_mmap(void)
         return;
     }
     /* RO write must fault with the fault address inside the RO page. */
-    g_armed = 1;
     g_got_signo = 0;
     g_got_code = 0;
     store_got_addr(0);
     if (sigsetjmp(g_jmp, 1) == 0) {
+        g_armed = 1;
         *(volatile unsigned char *)(p + ps * 2u) = 0xBB;
         g_armed = 0;
         tcg_fail("test-mmap", "RO sub-page write did not trap");
@@ -373,12 +377,12 @@ static void t_test_mmap(void)
         munmap(p, len);
         return;
     }
-    g_armed = 1;
     g_got_signo = 0;
     g_got_code = 0;
     store_got_addr(0);
     if (sigsetjmp(g_jmp, 1) == 0) {
-        volatile unsigned char c = p[ps * 3u];
+        g_armed = 1;
+        volatile unsigned char c = *(volatile unsigned char *)(p + ps * 3u);
         (void)c;
         g_armed = 0;
         tcg_fail("test-mmap", "NONE sub-page did not trap");
@@ -472,16 +476,36 @@ static void t_testthread(void)
     tcg_pass("testthread join exact + munmap-pthread");
 }
 
+/* Nonfinite inputs have no portable C integer result. Check the actual
+ * instructions on hosts where their invalid-conversion result is defined. */
+#if defined(__aarch64__) || defined(__x86_64__)
+static int64_t nonfinite_to_i64(double value)
+{
+    int64_t result;
+#if defined(__aarch64__)
+    __asm__ volatile("fcvtzs %0, %d1" : "=r"(result) : "w"(value));
+#else
+    __asm__ volatile("cvttsd2siq %1, %0" : "=r"(result) : "x"(value));
+#endif
+    return result;
+}
+#endif
+
 /* float_convs: curated double/float conversion goldens (vendor per-arch
  * .ref files for float_madds/float_convs when curating a revision). */
 static void t_float_convs(void)
 {
     struct {
-        double in;
+        volatile double in;
         long want;
     } d2l[] = {
         { 0.0, 0L }, { 1.5, 1L }, { -1.5, -1L }, { 123456.789, 123456L },
         { -123456.789, -123456L }, { 2147483647.0, 2147483647L },
+        { -2147483648.0, -2147483647L - 1L },
+#if LONG_MAX == INT64_MAX
+        /* Largest binary64 below 2^63 and the exact signed lower limit. */
+        { 0x1.fffffffffffffp+62, LONG_MAX - 1023L }, { -0x1p+63, LONG_MIN },
+#endif
     };
     for (size_t i = 0; i < sizeof(d2l) / sizeof(d2l[0]); i++) {
         long got = (long)d2l[i].in;
@@ -492,20 +516,27 @@ static void t_float_convs(void)
     }
     {
         /* NaN and infinity payloads must not trap the conversion path. */
-        volatile double nan_v = 0.0 / 0.0;
-        volatile double inf_v = 1.0 / 0.0;
-        volatile double ninf_v = -1.0 / 0.0;
+        volatile double nan_v = NAN;
+        volatile double inf_v = INFINITY;
+        volatile double ninf_v = -INFINITY;
         volatile float nan_f = (float)nan_v;
         volatile float inf_f = (float)inf_v;
         volatile float ninf_f = (float)ninf_v;
         volatile double nan_back = (double)nan_f;
         volatile double inf_back = (double)inf_f;
-        volatile long nan_l = (long)nan_v;
-        volatile long inf_l = (long)inf_v;
-        volatile long ninf_l = (long)ninf_v;
-        (void)nan_l;
-        (void)inf_l;
-        (void)ninf_l;
+#if defined(__aarch64__) || defined(__x86_64__)
+#if defined(__aarch64__)
+        const int64_t nan_result = 0, pos_result = INT64_MAX;
+#else
+        const int64_t nan_result = INT64_MIN, pos_result = INT64_MIN;
+#endif
+        if (nonfinite_to_i64(nan_v) != nan_result ||
+            nonfinite_to_i64(inf_v) != pos_result ||
+            nonfinite_to_i64(ninf_v) != INT64_MIN) {
+            tcg_fail("float_convs", "nonfinite instruction result mismatch");
+            return;
+        }
+#endif
         if (!isnan(nan_f) || !isnan(nan_back)) {
             tcg_fail("float_convs", "NaN payload lost in conversion");
             return;

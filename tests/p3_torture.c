@@ -32,6 +32,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "p3_llsc.h"
+#include "p3_store.h"
 #include "sig_fault_addr.h"
 #if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
 #define MAP_ANONYMOUS MAP_ANON
@@ -154,14 +155,16 @@ static void alt_handler(int signo, siginfo_t *info, void *ctx)
 static void segv_handler(int signo, siginfo_t *info, void *ctx)
 {
     (void)ctx;
+    if (!g_segv_armed) {
+        _exit(128 + signo);
+    }
+    g_segv_armed = 0;
     g_segv_signo = signo;
     if (info != NULL) {
         g_segv_code = info->si_code;
         store_segv_addr((uintptr_t)info->si_addr);
     }
-    if (g_segv_armed) {
-        siglongjmp(g_segv_jmp, 1);
-    }
+    siglongjmp(g_segv_jmp, 1);
 }
 static int install_handler(int signo, void (*fn)(int, siginfo_t *, void *), int flags)
 {
@@ -491,9 +494,37 @@ static void t_sigaltstack(void)
     report_pass("sigaltstack SS_ONSTACK verified");
 }
 
-/* Unaligned cross-page access: an 8-byte load straddling a page boundary
- * must return exact bytes even when the second page has a different
- * protection generation. */
+static int check_ro_store(unsigned char *edge, uint32_t before, uint32_t after)
+{
+    g_segv_signo = 0;
+    g_segv_code = 0;
+    store_segv_addr(0);
+    if (sigsetjmp(g_segv_jmp, 1) == 0) {
+        g_segv_armed = 1;
+        store_word(edge, after);
+        g_segv_armed = 0;
+        report_fail("unaligned-cross-page", "RO cross-page store did not trap");
+        return 0;
+    }
+    uintptr_t fault = load_segv_addr();
+    if ((g_segv_signo != SIGSEGV && g_segv_signo != SIGBUS) || g_segv_code <= 0 ||
+        fault < (uintptr_t)(edge + 2) || fault >= (uintptr_t)(edge + 4)) {
+        report_fail("unaligned-cross-page", "fault outside RO half of store");
+        return 0;
+    }
+    for (size_t i = 0; i < sizeof(before); ++i) {
+        if (edge[i] == ((unsigned char *)&before)[i]) continue;
+#if defined(P3_SPLIT_STORE) || defined(__riscv) || defined(__powerpc__) || \
+    defined(__arm__) || defined(__aarch64__) || defined(__loongarch__)
+        /* A split access may commit bytes on the writable side only. */
+        if (i < 2 && edge[i] == ((unsigned char *)&after)[i]) continue;
+#endif
+        report_fail("unaligned-cross-page", "unexpected mutation after RO fault");
+        return 0;
+    }
+    return 1;
+}
+
 static void t_unaligned_cross_page(void)
 {
     long ps = sysconf(_SC_PAGESIZE);
@@ -501,7 +532,7 @@ static void t_unaligned_cross_page(void)
         ps = 4096L;
     }
     size_t two = (size_t)ps * 2u;
-    unsigned char *base = (unsigned char *)mmap(NULL, two, PROT_READ | PROT_WRITE,
+    unsigned char *base = mmap(NULL, two, PROT_READ | PROT_WRITE,
         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (base == MAP_FAILED) {
         report_skip("unaligned-cross-page", "mmap unavailable");
@@ -510,110 +541,59 @@ static void t_unaligned_cross_page(void)
     for (size_t i = 0; i < two; i++) {
         base[i] = (unsigned char)((i * 2654435761u) & 255u);
     }
-    /* Straddle the boundary: last 3 bytes of page 0 + first 5 of page 1.
-     * Construct reference in native guest byte order via an aligned staging
-     * buffer so both little-endian and big-endian guests are verified. */
-    {
-        unsigned char *edge = base + (size_t)ps - 3;
-        unsigned char want_bytes[sizeof(uint64_t)];
-        for (size_t k = 0; k < sizeof(uint64_t); k++) {
-            size_t idx = (size_t)ps - 3u + k;
-            want_bytes[k] = (unsigned char)((idx * 2654435761u) & 255u);
-        }
-        uint64_t got = 0;
-        uint64_t want = 0;
-        memcpy(&got, edge, sizeof(got));
-        memcpy(&want, want_bytes, sizeof(want));
-        if (got != want || memcmp(&got, want_bytes, sizeof(got)) != 0) {
-            report_fail("unaligned-cross-page", "straddling load mismatch");
-            munmap(base, two);
-            return;
-        }
+    unsigned char *page = base + ps;
+    unsigned char *edge = page - 2;
+    uint64_t got, pattern = 0x0123456789ABCDEFULL;
+    unsigned char want[sizeof(got)];
+    for (size_t k = 0; k < sizeof(want); k++) {
+        want[k] = (unsigned char)((((size_t)ps - 3u + k) * 2654435761u) & 255u);
     }
-    /* Odd-offset 8-byte stores across the boundary, then re-verify. */
-    {
-        unsigned char *edge = base + (size_t)ps - 5;
-        uint64_t pattern = 0x0123456789ABCDEFULL;
-        unsigned char pat_bytes[sizeof(pattern)];
-        memcpy(pat_bytes, &pattern, sizeof(pattern));
-        memcpy(edge, &pattern, sizeof(pattern));
-        uint64_t got = 0;
-        memcpy(&got, edge, sizeof(got));
-        if (got != pattern || memcmp(edge, pat_bytes, sizeof(pattern)) != 0) {
-            report_fail("unaligned-cross-page", "straddling store mismatch");
-            munmap(base, two);
-            return;
-        }
+    memcpy(&got, page - 3, sizeof(got));
+    if (memcmp(&got, want, sizeof(got)) != 0) {
+        report_fail("unaligned-cross-page", "straddling load mismatch");
+        goto done;
     }
-    /* Soft-TLB generation check: protect the second page independently to
-     * PROT_READ. A cross-page load spanning the boundary must still
-     * succeed while a cross-page store spilling into the RO page must
-     * fault (SIGSEGV/SIGBUS via sigsetjmp/siglongjmp). Then restore RW. */
+    memcpy(page - 5, &pattern, sizeof(pattern));
+    memcpy(&got, page - 5, sizeof(got));
+    if (got != pattern || memcmp(page - 5, &pattern, sizeof(pattern)) != 0) {
+        report_fail("unaligned-cross-page", "straddling store mismatch");
+        goto done;
+    }
     if (install_handler(SIGSEGV, segv_handler, 0) != 0 ||
         install_handler(SIGBUS, segv_handler, 0) != 0) {
         report_fail("unaligned-cross-page", "sigaction unavailable");
-        munmap(base, two);
-        return;
+        goto done;
     }
-    if (mprotect(base + (size_t)ps, (size_t)ps, PROT_READ) != 0) {
+    /* Use the same instruction and address with both permission sets. */
+    const uint32_t before = 0x13579BDFu, after = 0xECA86420u;
+    store_word(edge, before);
+    memcpy((unsigned char *)&pattern + 3, &before, sizeof(before));
+    if (memcmp(page - 5, &pattern, sizeof(pattern)) != 0) {
+        report_fail("unaligned-cross-page", "RW word store mismatch");
+        goto done;
+    }
+    if (mprotect(page, (size_t)ps, PROT_READ) != 0) {
         report_fail("unaligned-cross-page", "mprotect RO failed");
-        munmap(base, two);
-        return;
+        goto done;
     }
-    {
-        unsigned char *edge = base + (size_t)ps - 5;
-        uint64_t got = 0;
-        memcpy(&got, edge, sizeof(got));
-        if (got != 0x0123456789ABCDEFULL) {
-            report_fail("unaligned-cross-page", "RO cross-page load mismatch");
-            mprotect(base + (size_t)ps, (size_t)ps, PROT_READ | PROT_WRITE);
-            munmap(base, two);
-            return;
-        }
+    memcpy(&got, page - 5, sizeof(got));
+    if (got != pattern) {
+        report_fail("unaligned-cross-page", "RO cross-page load mismatch");
+        goto done;
     }
-    {
-        unsigned char pre_first[5];
-        memcpy(pre_first, base + (size_t)ps - 5, sizeof(pre_first));
-        g_segv_armed = 1;
-        g_segv_signo = 0;
-        g_segv_code = 0;
-        store_segv_addr(0);
-        if (sigsetjmp(g_segv_jmp, 1) == 0) {
-            volatile unsigned char *vedge =
-                (volatile unsigned char *)(base + (size_t)ps - 5);
-            for (size_t k = 8u; k > 0u; k--) {
-                vedge[k - 1u] = (unsigned char)(0xA0u + k);
-            }
-            atomic_signal_fence(memory_order_seq_cst);
-            g_segv_armed = 0;
-            report_fail("unaligned-cross-page", "RO cross-page store did not trap");
-            mprotect(base + (size_t)ps, (size_t)ps, PROT_READ | PROT_WRITE);
-            munmap(base, two);
-            return;
-        }
-        g_segv_armed = 0;
-        if (g_segv_signo != SIGSEGV && g_segv_signo != SIGBUS) {
-            report_fail("unaligned-cross-page", "wrong signal on RO cross-page store");
-            mprotect(base + (size_t)ps, (size_t)ps, PROT_READ | PROT_WRITE);
-            munmap(base, two);
-            return;
-        }
-        if (load_segv_addr() < (uintptr_t)(base + (size_t)ps) ||
-            load_segv_addr() >= (uintptr_t)(base + two) ||
-            memcmp(base + (size_t)ps - 5, pre_first, sizeof(pre_first)) != 0) {
-            report_fail("unaligned-cross-page", "si_addr not on RO 2nd page or 1st page mutated");
-            mprotect(base + (size_t)ps, (size_t)ps, PROT_READ | PROT_WRITE);
-            munmap(base, two);
-            return;
-        }
-    }
-    if (mprotect(base + (size_t)ps, (size_t)ps, PROT_READ | PROT_WRITE) != 0) {
+    if (!check_ro_store(edge, before, after)) goto done;
+    if (mprotect(page, (size_t)ps, PROT_READ | PROT_WRITE) != 0) {
         report_fail("unaligned-cross-page", "mprotect RW restore failed");
-        munmap(base, two);
-        return;
+        goto done;
     }
-    munmap(base, two);
+    store_word(edge, after);
+    if (memcmp(edge, &after, sizeof(after)) != 0) {
+        report_fail("unaligned-cross-page", "restored RW word store mismatch");
+        goto done;
+    }
     report_pass("unaligned-cross-page straddling load/store exact");
+done:
+    munmap(base, two);
 }
 
 /* mprotect/munmap: fault immediacy (no stale Soft-TLB entry) with si_addr
@@ -651,11 +631,11 @@ static void t_mprotect_munmap(void)
         munmap(base, two);
         return;
     }
-    g_segv_armed = 1;
     g_segv_signo = 0;
     g_segv_code = 0;
     store_segv_addr(0);
     if (sigsetjmp(g_segv_jmp, 1) == 0) {
+        g_segv_armed = 1;
         volatile uint8_t c = vsecond[0];
         (void)c;
         g_segv_armed = 0;
@@ -700,11 +680,11 @@ static void t_mprotect_munmap(void)
         munmap(base, two);
         return;
     }
-    g_segv_armed = 1;
     g_segv_signo = 0;
     g_segv_code = 0;
     store_segv_addr(0);
     if (sigsetjmp(g_segv_jmp, 1) == 0) {
+        g_segv_armed = 1;
         vbase[0] = 0x11;
         g_segv_armed = 0;
         report_fail("mprotect-munmap", "RO write did not trap");
@@ -729,11 +709,11 @@ static void t_mprotect_munmap(void)
         munmap(base, (size_t)ps);
         return;
     }
-    g_segv_armed = 1;
     g_segv_signo = 0;
     g_segv_code = 0;
     store_segv_addr(0);
     if (sigsetjmp(g_segv_jmp, 1) == 0) {
+        g_segv_armed = 1;
         volatile uint8_t c = vsecond[0];
         (void)c;
         g_segv_armed = 0;
@@ -826,7 +806,16 @@ static void t_smc_clear_cache(void)
     if (use_jit) { pthread_jit_write_protect_np(1); } else
 #endif
     if (mprotect(p, sz, PROT_READ | PROT_EXEC) != 0) { report_fail("smc-clear-cache", "mprotect RX seal failed"); munmap(p, sz); return; }
-    memcpy(&fn, &p, sizeof(fn)); r1 = fn(); if (r1 != 42) { report_fail("smc-clear-cache", "first call != 42"); munmap(p, sz); return; }
+#if defined(__powerpc64__) && defined(_CALL_ELF) && _CALL_ELF == 1
+    /* ELFv1 leaf uses neither TOC nor environment. Keep its descriptor
+     * alive across both calls while the entry address stays fixed. */
+    uintptr_t opd[3] = { (uintptr_t)p, 0, 0 };
+    void *entry = opd;
+#else
+    void *entry = p;
+#endif
+    memcpy(&fn, &entry, sizeof(fn));
+    r1 = fn(); if (r1 != 42) { report_fail("smc-clear-cache", "first call != 42"); munmap(p, sz); return; }
 #if defined(__APPLE__) && defined(MAP_JIT)
     if (use_jit) { pthread_jit_write_protect_np(0); } else
 #endif
@@ -837,7 +826,7 @@ static void t_smc_clear_cache(void)
     if (use_jit) { pthread_jit_write_protect_np(1); } else
 #endif
     if (mprotect(p, sz, PROT_READ | PROT_EXEC) != 0) { report_fail("smc-clear-cache", "mprotect RX reseal failed"); munmap(p, sz); return; }
-    memcpy(&fn, &p, sizeof(fn)); r2 = fn();
+    r2 = fn();
     if (r2 != 99) { report_fail("smc-clear-cache", "rewritten call != 99"); munmap(p, sz); return; }
     munmap(p, sz); report_pass("smc-clear-cache RET 42->99 with icache clear");
 }

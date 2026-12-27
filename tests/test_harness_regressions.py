@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, "tests/e2e")
-from fixtures import check_arm_elf
+from fixtures import TARGETS, check_arm_elf
 from run import FLAGS, P3_PROBE, compare
 
 BENCH = ". tools/remote_bench_common.sh\n"
@@ -47,6 +48,158 @@ class Harness(unittest.TestCase):
         path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
         path.chmod(0o700)
         return path
+
+    def test_uniform_inventory(self):
+        # Cache selection only inspects mode and mtime. Keep these fixtures
+        # isolated from the actual guest inventory used by test-e2e.
+        builder = self.tmp / "tools/build_uniform_guests.sh"
+        builder.parent.mkdir()
+        shutil.copy2("tools/build_uniform_guests.sh", builder)
+        (self.tmp / "tests").symlink_to(Path("tests").resolve())
+        self.env.update(FORCE="0", PATH=str(self.tmp) + os.pathsep + self.env["PATH"])
+        for abi in TARGETS:
+            cache = self.tmp / "_build/uniform" / abi
+            cache.mkdir(parents=True)
+            for guest in ("p3_torture", "smoke_tcg"):
+                (cache / guest).touch(mode=0o700)
+        for bad in ("risv32", "arm", "*", "", "armhf armel"):
+            self.command("sh", builder, bad, rc=2)
+        for arg, count in (("riscv32", 1), ("ppc64", 1), ("all", len(TARGETS))):
+            out = self.command("sh", builder, arg)
+            self.assertEqual(out.count(b"SKIP ["), count)
+            if arg != "all":
+                self.assertIn(f"SKIP [{arg}]".encode(), out)
+        # Real find emits a partial listing before failing on a missing path.
+        self.executable("find", f'exec {shlex.quote(shutil.which("find"))} "$1" "$1/missing" -type f')
+        out = self.command("sh", builder, "all", rc=1)
+        self.assertNotIn(b"/p3_torture", out)
+        self.assertFalse(list(self.tmp.glob("rt-uniform.*")))
+
+    def uniform_script(self, body, rc):
+        builder = Path("tools/build_uniform_guests.sh")
+        setup, dispatch, _ = builder.read_text().partition("\nbuild_trixie_abi armhf")
+        self.assertTrue(dispatch, "could not isolate builder functions")
+        self.command("sh", "-c", setup + "\n" + body, builder, rc=rc)
+        self.assertFalse(list(self.tmp.glob("rt-uniform.*")))
+
+    def test_uniform_cid_files(self):
+        self.uniform_script('test -d "$work"; kill -TERM $$', 143)
+        for bad in ("rt-u-other-$$", "abcd", "g" * 64):
+            self.uniform_script(f'printf %s "{bad}" > "$work/bad.cid"', 1)
+
+    @unittest.skipUnless(os.getenv("RT_TEST_DOCKER") == "1", "requires local debian:trixie-slim")
+    def test_uniform_docker_ownership(self):
+        # Exercise the real Docker client and daemon without pulling or building.
+        def docker(*args):
+            return self.command("docker", *args).strip()
+
+        try:
+            self.uniform_script("""
+for kind in unrelated armhf; do
+    timeout --kill-after=30s 10s docker create --pull=never --network=none \\
+        --name "rt-u-$kind-$$" --cidfile "$TMPDIR/$kind.id" debian:trixie-slim true
+done
+collision=0
+run_container 10s "rt-u-armhf-$$" --pull=never --network=none debian:trixie-slim true || collision=$?
+test "$collision" = 125
+run_container 10s "rt-u-test-$$" --pull=never --network=none -d debian:trixie-slim sleep 45 > "$TMPDIR/owned.id"
+test -s "$work/rt-u-test-$$.cid"
+kill -TERM $$
+""", 143)
+            for kind in ("unrelated", "armhf", "owned"):
+                cid = (self.tmp / (kind + ".id")).read_text().strip()
+                self.assertRegex(cid, "^[0-9a-f]{64}$")
+                actual = docker("ps", "-aq", "--no-trunc", "--filter", "id=" + cid)
+                self.assertEqual(actual, b"" if kind == "owned" else cid.encode())
+        finally:
+            for path in self.tmp.glob("*.id"):
+                cid = path.read_text().strip()
+                if re.fullmatch("[0-9a-f]{64}", cid) and docker("ps", "-aq", "--filter", "id=" + cid):
+                    docker("rm", "-f", cid)
+                    self.assertFalse(docker("ps", "-aq", "--filter", "id=" + cid))
+
+    def compile_probe(self, code, *flags):
+        return self.command(*shlex.split(os.getenv("CC", "cc")), *FLAGS, "-O1",
+                            "-Itests", *flags, "-x", "c", "-", "-lm", data=code.encode())
+
+    def test_elfv1_descriptor(self):
+        builder = Path("tools/build_uniform_guests.sh").read_text()
+        self.assertNotIn("BE_MKFN", builder)
+        # Compile the actual ELFv1 branch, including both calls in one scope.
+        compiler = [*shlex.split(os.getenv("CC", "cc")), *FLAGS, "-fsyntax-only",
+                    "-DP3_FORCE_NO_LLSC", "-D__powerpc64__", "-U_CALL_ELF",
+                    "-D_CALL_ELF=1", "-Itests", "-x", "c", "-"]
+        source = Path("tests/p3_torture.c").read_bytes()
+        self.command(*compiler, data=source)
+        declaration = re.search(rb"uintptr_t opd\[3\] = [^;]+;", source)
+        self.assertIsNotNone(declaration)
+        duplicate = source.replace(declaration[0], declaration[0] * 2)
+        self.command(*compiler, data=duplicate, rc=1)
+
+    def test_cross_page_store(self):
+        compiler = [*shlex.split(os.getenv("CC", "cc")), *FLAGS, "-O1", "-Itests"]
+        asm = self.command(*compiler, "-S", "-o", "-", "-x", "c", "-", data=b"""
+#include "p3_store.h"
+void probe(unsigned char *p, uint32_t x) { store_word(p, x); }
+""")
+        if os.uname().machine in ("arm64", "aarch64"):
+            self.assertRegex(asm, rb"\bstr\s+w\d+,\s*\[x\d+\]")
+            self.assertNotIn(b"strb", asm)
+        elif os.uname().machine in ("x86_64", "i686"):
+            self.assertRegex(asm, rb"\bmovl\s+%\w+,\s*\(%\w+\)")
+        binary = self.tmp / "cross"
+        self.compile_probe("""
+#define main p3_main
+#include "p3_torture.c"
+#undef main
+int main(void) {
+    t_unaligned_cross_page();
+    if (g_pass != 1 || g_fail || g_skip) return 1;
+    /* With both pages writable the negative control must report failure. */
+    size_t ps = (size_t)sysconf(_SC_PAGESIZE);
+    unsigned char *p = mmap(NULL, 2 * ps, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 2;
+    int accepted = check_ro_store(p + ps - 2, 0, UINT32_MAX);
+    return munmap(p, 2 * ps) || accepted || g_fail != 1;
+}
+""", "-o", binary)
+        self.assertIn(b"RO cross-page store did not trap", self.command(binary))
+
+    def test_unarmed_faults(self):
+        binary = self.tmp / "fault"
+        for source, probe in (("p3_torture.c", "t_mprotect_munmap"),
+                              ("tcg/smoke_tcg.c", "t_segfault")):
+            self.compile_probe(f"""
+#define main guest_main
+#include "{source}"
+#undef main
+int main(int argc, char **argv) {{
+    {probe}();
+    if (g_pass != 1 || g_skip || g_fail) return 1;
+    if (argc > 1) return raise(atoi(argv[1]));
+    unsigned char *p = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 2;
+    *(volatile unsigned char *)p = 1;
+    return 3;
+}}
+""", "-o", binary)
+            for signo in (signal.SIGBUS, signal.SIGSEGV):
+                self.command(binary, str(int(signo)), rc=128 + signo)
+            self.command(binary, rc=128 + (signal.SIGBUS if sys.platform == "darwin" else signal.SIGSEGV))
+
+    def test_float_conversions(self):
+        binary = self.tmp / "float"
+        self.compile_probe("""
+#define main guest_main
+#include "tcg/smoke_tcg.c"
+#undef main
+int main(void) {
+    t_float_convs();
+    return g_pass != 1 || g_fail || g_skip;
+}
+""", "-o", binary, "-fsanitize=undefined,float-cast-overflow", "-fno-sanitize-recover=all")
+        self.assertIn(b"PASS [tcg]: float_convs", self.command(binary))
 
     def test_cleanup(self):
         sentinel = self.tmp / "keep"
