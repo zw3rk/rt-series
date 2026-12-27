@@ -26,7 +26,33 @@ run_bounded() {
         if [ -n "$_rb_nix_to" ] && [ -x "$_rb_nix_to" ]; then
             "$_rb_nix_to" --kill-after=30s "${_rb_secs}s" "$@"
         else
-            perl -e 'alarm shift; exec @ARGV' "$_rb_secs" "$@"
+            # These scripts also ship separately. Keep the alarm in a supervisor
+            # and signal the whole command group, including stubborn descendants.
+            perl -MPOSIX=setpgid -MTime::HiRes=alarm -e '
+                my $seconds = shift;
+                exit 125 unless @ARGV && $seconds =~ /\A\d+(?:\.\d+)?\z/ && $seconds > 0;
+                my $pid = fork // die "fork: $!\n";
+                if (!$pid) {
+                    setpgid(0, 0) or die "setpgid: $!\n";
+                    exec { $ARGV[0] } @ARGV or do {
+                        warn "exec $ARGV[0]: $!\n";
+                        exit 127;
+                    };
+                }
+                setpgid($pid, $pid);  # The child may already have execed.
+                my $expired = 0;
+                $SIG{ALRM} = sub {
+                    $expired = 1;
+                    kill "TERM", -$pid;
+                    sleep 1;
+                    kill "KILL", -$pid;
+                };
+                alarm $seconds;
+                waitpid($pid, 0) == $pid or die "waitpid: $!\n";
+                alarm 0;
+                exit 124 if $expired;
+                exit (($? & 127) ? 128 + ($? & 127) : $? >> 8);
+            ' -- "$_rb_secs" "$@"
         fi
     fi
 }
@@ -151,7 +177,7 @@ rt_validate_bench_output() {
         }
         /FAIL/ { exit 1 }
         /^BENCH total_us=[0-9]+ ALL_PASS$/ { total++; next }
-        /^BENCH / {
+        $1 == "BENCH" {
             if (!($2 in crc) || seen[$2]++ ||
                 $0 !~ ("^BENCH " $2 " us=[0-9]+ ops_sec=[0-9]+ crc=0x(" crc[$2] ") PASS$"))
                 exit 1

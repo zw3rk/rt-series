@@ -16,9 +16,10 @@ from pathlib import Path
 
 sys.path.insert(0, "tests/e2e")
 from fixtures import TARGETS, check_arm_elf
-from run import FLAGS, P3_PROBE, compare
+from run import FLAGS, P3_PROBE, compare, contract
 
 BENCH = ". tools/remote_bench_common.sh\n"
+PAYLOADS = ". tools/catalogue_payloads.sh\n"
 SUITES = """. tools/grind_suites.sh
 CURRENT_ARCH=host GRIND_FAIL=0 GRIND_PASS=0
 """
@@ -257,6 +258,81 @@ esac""")
                                  "1" if status == "timeout" else "5", child, rc=int(rc))
                 self.assertTrue(out.startswith(prefix + b"--dbt\n--\nguest\nguest\n--smoke\n"))
                 self.assertIn(b" ALL_PASS\n", out)
+
+    def test_perl_timeouts(self):
+        # Also hide ls and head so the benchmark cannot select a Nix timeout.
+        (self.tmp / "perl").symlink_to(shutil.which("perl"))
+        for source, runner in ((BENCH, "run_bounded"), (PAYLOADS, "run_bounded_cmd")):
+            with self.subTest(runner=runner):
+                cmd = source + 'PATH=$TMPDIR\n' + runner + ' "$@"'
+                self.assertEqual(self.shell(cmd, "3", "/bin/sh", "-c", "echo ok"), b"ok\n")
+                self.shell(cmd, "3", self.tmp / "missing", rc=127)
+                self.shell(cmd, "3", "/bin/sh", "-c", "exit 17", rc=17)
+                self.shell(cmd, "3", "/bin/sh", "-c", "kill -TERM $$", rc=143)
+                # A surviving descendant keeps the capture pipe open and
+                # prints after the deadline. Only the leader is reaped by
+                # our supervisor; PID 1 may reap the descendant later.
+                out = self.shell(cmd, "1", "/bin/sh", "-c", """
+trap '' ALRM TERM
+( /bin/sleep 6; echo survived ) &
+echo "$$"
+wait
+""", rc=124)
+                self.assertRegex(out, rb"^[1-9][0-9]*\n\Z")
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(out), 0)
+
+    def test_tier4_git(self):
+        self.env = {k: v for k, v in self.env.items() if not k.startswith("GIT_")}
+        self.env.update(HOME=str(self.tmp), GIT_CONFIG_NOSYSTEM="1",
+                        GIT_CONFIG_GLOBAL=os.devnull)
+        caller, repo = self.tmp / "caller", self.tmp / "repo"
+        caller.mkdir()
+        repo.mkdir()
+        readme = caller / "README.md"
+        readme.write_text("keep\n")
+        # Mirror the caller's || list, in which sh suppresses errexit.
+        probe = PAYLOADS + 'cd "$1" && catalogue_git_probe "$2" || exit 1'
+        self.shell(probe, caller, self.tmp / "missing", rc=1)
+        self.assertEqual(readme.read_text(), "keep\n")
+        self.assertFalse((caller / ".git").exists())
+        self.shell(probe, caller, repo)
+        log = ("git", "-C", repo, "log", "--pretty=%s")
+        self.assertEqual(self.command(*log), b"Initial commit\n")
+        # No changes to commit, but the old HEAD still has the expected subject.
+        self.shell(probe, caller, repo, rc=1)
+        self.assertEqual(self.command(*log), b"Initial commit\n")
+
+    def test_tier4_tool_status(self):
+        probe = PAYLOADS + 'catalogue_tool_matches "$@" || exit 1'
+        for marker in ("ELF", "printf", "main"):
+            for output, status, expected in ((marker, 0, 0), (marker, 7, 1), ("other", 0, 1)):
+                with self.subTest(marker=marker, output=output, status=status):
+                    self.shell(probe, marker, "sh", "-c", 'echo "$1"; exit "$2"',
+                               "producer", output, str(status), rc=expected)
+
+    def test_benchmark_records(self):
+        parse = BENCH + 'parse_and_print host native host "$(cat)" "$1"'
+        smoke = self.command("_build/bench_host", "--smoke")
+        for crc in (b"00008def", b"0000edd5"):
+            good = re.sub(b"crc=0x[0-9a-f]+", b"crc=0x" + crc, smoke, count=1)
+            self.assertTrue(self.shell(parse, "smoke", data=good).endswith(b"\tALL_PASS\n"))
+        for extra in (b"BENCH\tcoremark us=1 ops_sec=1 crc=0xBAD PASS",
+                      b"BENCH\ttotal_us=1 ALL_PASS", smoke.splitlines()[0]):
+            self.assertTrue(self.shell(parse, "smoke", data=extra + b"\n" + smoke,
+                                       rc=1).endswith(b"\tFAIL\n"))
+        self.shell(parse, "full", data=smoke, rc=1)
+
+    def test_native_contract(self):
+        def check(script):
+            return contract("local", "/bin/sh", [b"G02-I686 OK"], "-c", script)
+
+        ok = "echo G02-I686 OK"
+        self.assertEqual(check(ok), "exit=0")
+        for script in (ok + "; echo FAIL >&2", ok + "; echo FAIL", ok + " >&2",
+                       ok + "; echo unexpected >&2", "echo missing", ok + "; exit 17"):
+            with self.subTest(script=script), self.assertRaises(ValueError):
+                check(script)
 
     def test_benchmark_mode_and_crcs(self):
         check = BENCH + 'rt_validate_bench_output "$(cat)" "$1"'

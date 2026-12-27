@@ -75,10 +75,51 @@ def headers():
     return "abi=1.3 identical=6"
 
 
+# Only these native checks print subtest results besides the required markers.
+# Match whole lines so a failure next to a PASS cannot hide in the transcript.
+NATIVE_SUBTESTS = {
+    ("a32rt", "test-g02"): b"""PASS g02 units
+PASS g02 it-str (itstate + 24 classifier vectors)
+PASS g02 svc-storm (400 same-pc svc, exit=42)
+PASS g02 exit-thread (rc=7)
+PASS g02 worker-exit-process (status=42)
+PASS g02 unmap-prot (is_prot=0, exit=42)
+PASS g02 dt-interp (exit=42 traps=18)
+PASS g02 dt-dbt (exit=42 traps=18)
+PASS g02 dt-lockstep (exit=42 traps=18)
+PASS g02 difftest-genuine (18 traps)
+PASS g02 interp (exit=42 traps=18)
+PASS g02 dbt (exit=42 traps=18)
+PASS g02 difftest (exit=42 traps=18)""".splitlines(),
+    ("ppc32rt", "check_p32_darwin_g02"): b"""darwin-g02-a (engine 0): PASS
+darwin-g02-a (engine 1): PASS
+darwin-g02-b (engine 0): PASS
+darwin-g02-b (engine 1): PASS
+darwin-g02-c (engine 0): PASS
+darwin-g02-c (engine dbt): PASS
+darwin-g02-d (interp): PASS
+darwin-g02-e (difftest): PASS""".splitlines(),
+    ("ppc32rt", "check_p32_darwin_tlsvm"): b"""altivec-k (engine 0): PASS
+altivec-k (engine 1): PASS
+altivec-m (engine 0): PASS
+altivec-m (engine 1): PASS
+altivec-l (thread exit): PASS
+altivec-lp (worker exit process): PASS
+altivec-n (difftest): PASS
+altivec-o (cli helpers): PASS""".splitlines(),
+}
+
+
 def contract(repo, program, markers, *args):
     binary = ROOT.parent / repo / "_build" / program
     stdout, stderr = command(binary, *args, seconds=90)
-    lines = (stdout + b"\n" + stderr).splitlines()
+    if stderr:
+        raise ValueError(f"unexpected stderr {stderr[:250]!r}")
+    lines = stdout.splitlines()
+    allowed = NATIVE_SUBTESTS.get((repo, program), ())
+    for line in lines:
+        if line not in markers and line not in allowed:
+            raise ValueError(f"unexpected stdout {line[:250]!r}")
     if not all(marker in lines for marker in markers):
         raise ValueError(f"missing success marker in {lines[-3:]!r}")
     return "exit=0"

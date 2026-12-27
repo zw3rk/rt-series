@@ -235,24 +235,35 @@ EOF
     printf '\t$(CC) $(CFLAGS) -c b.c -o b.o\n' >> "$1"
 }
 
+# This subshell is called in an || list, so errexit cannot protect the caller.
+catalogue_git_probe() (
+    cd "$1" || exit 1
+    git init -q -b master || exit 1
+    git config user.email "test@zw3rk.com" || exit 1
+    git config user.name "rt-series test" || exit 1
+    echo "hello git" > README.md || exit 1
+    git add README.md || exit 1
+    git commit -q -m "Initial commit" || exit 1
+    log_msg="$(git log -1 --pretty=%s)" || exit 1
+    [ "$log_msg" = "Initial commit" ] || { echo "FAIL [T4]: git log ($log_msg)" >&2; exit 1; }
+)
+
+# A producer can print the marker before reporting an error.
+catalogue_tool_matches() {
+    _ct_marker=$1
+    shift
+    _ct_output=$("$@") || return 1
+    printf '%s\n' "$_ct_output" | grep -Fq "$_ct_marker"
+}
+
 # Tier 4 runner: git + gcc/g++ self-host + as/ld + objdump + make -j2.
 # $1 = work dir. Uses caller-provided fail_now / note_pass / note_skip.
 catalogue_run_tier4() {
     _ct4_work="$1"
     echo "== Tier 4: Self-Hosted Compiler Toolchain (binutils + gcc/g++) & Git =="
     if command -v git >/dev/null 2>&1; then
-        mkdir -p "$_ct4_work/repo"
-        (
-            cd "$_ct4_work/repo"
-            git init -q -b master || fail_now "T4" "git init -q -b master"
-            git config user.email "test@zw3rk.com"
-            git config user.name "rt-series test"
-            echo "hello git" > README.md
-            git add README.md
-            git commit -q -m "Initial commit"
-            log_msg="$(git log -1 --pretty=%s)"
-            [ "$log_msg" = "Initial commit" ] || { echo "FAIL [T4]: git log ($log_msg)" >&2; exit 1; }
-        ) || fail_now "T4" "git init/commit/log"
+        mkdir -p "$_ct4_work/repo" || fail_now "T4" "mkdir repo"
+        catalogue_git_probe "$_ct4_work/repo" || fail_now "T4" "git init/commit/log"
         note_pass "T4" "git init -q -b master + commit + log"
     else
         note_skip "T4" "git"
@@ -262,9 +273,9 @@ catalogue_run_tier4() {
     if command -v gcc >/dev/null 2>&1 && command -v readelf >/dev/null 2>&1; then
         catalogue_emit_selfhost_c "$_ct4_work/selfhost.c"
         gcc -O2 "$_ct4_work/selfhost.c" -lm -o "$_ct4_work/selfhost.elf" || fail_now "T4" "gcc build selfhost"
-        readelf -h "$_ct4_work/selfhost.elf" | grep -q "ELF" || fail_now "T4" "readelf"
+        catalogue_tool_matches ELF readelf -h "$_ct4_work/selfhost.elf" || fail_now "T4" "readelf"
         if command -v nm >/dev/null 2>&1; then
-            nm -D "$_ct4_work/selfhost.elf" | grep -q "printf" || fail_now "T4" "nm printf"
+            catalogue_tool_matches printf nm -D "$_ct4_work/selfhost.elf" || fail_now "T4" "nm printf"
         fi
         if command -v strip >/dev/null 2>&1; then
             cp "$_ct4_work/selfhost.elf" "$_ct4_work/selfhost.elf.stripped" || fail_now "T4" "cp selfhost.elf"
@@ -312,7 +323,7 @@ catalogue_run_tier4() {
                 as "$_ct4_work/mini.s" -o "$_ct4_work/mini.o" || fail_now "T4" "as mini.s"
                 ld "$_ct4_work/mini.o" -o "$_ct4_work/mini.elf" || fail_now "T4" "ld mini.o"
                 if command -v readelf >/dev/null 2>&1; then
-                    readelf -h "$_ct4_work/mini.elf" | grep -q "ELF" || fail_now "T4" "mini.elf not ELF"
+                    catalogue_tool_matches ELF readelf -h "$_ct4_work/mini.elf" || fail_now "T4" "mini.elf not ELF"
                 fi
                 ;;
         esac
@@ -328,10 +339,10 @@ catalogue_run_tier4() {
     fi
     if command -v objdump >/dev/null 2>&1; then
         if [ "$_ct4_have_c" = "true" ]; then
-            objdump -d "$_ct4_work/selfhost.elf" | grep -q "main" || fail_now "T4" "objdump -d main"
+            catalogue_tool_matches main objdump -d "$_ct4_work/selfhost.elf" || fail_now "T4" "objdump -d main"
             note_pass "T4" "objdump -d selfhost.elf"
         elif [ "$_ct4_have_cxx" = "true" ]; then
-            objdump -d "$_ct4_work/selfhost_cxx.elf" | grep -q "main" || fail_now "T4" "objdump -d main"
+            catalogue_tool_matches main objdump -d "$_ct4_work/selfhost_cxx.elf" || fail_now "T4" "objdump -d main"
             note_pass "T4" "objdump -d selfhost_cxx.elf"
         else
             note_skip "T4" "objdump (no selfhost ELF)"
@@ -365,7 +376,33 @@ run_bounded_cmd() {
     elif command -v gtimeout >/dev/null 2>&1; then
         gtimeout --kill-after=10s "${_rbc_secs}s" "$@"
     else
-        perl -e 'alarm shift; exec @ARGV' "$_rbc_secs" "$@"
+        # These scripts also ship separately. Keep the alarm in a supervisor
+        # and signal the whole command group, including stubborn descendants.
+        perl -MPOSIX=setpgid -MTime::HiRes=alarm -e '
+            my $seconds = shift;
+            exit 125 unless @ARGV && $seconds =~ /\A\d+(?:\.\d+)?\z/ && $seconds > 0;
+            my $pid = fork // die "fork: $!\n";
+            if (!$pid) {
+                setpgid(0, 0) or die "setpgid: $!\n";
+                exec { $ARGV[0] } @ARGV or do {
+                    warn "exec $ARGV[0]: $!\n";
+                    exit 127;
+                };
+            }
+            setpgid($pid, $pid);  # The child may already have execed.
+            my $expired = 0;
+            $SIG{ALRM} = sub {
+                $expired = 1;
+                kill "TERM", -$pid;
+                sleep 1;
+                kill "KILL", -$pid;
+            };
+            alarm $seconds;
+            waitpid($pid, 0) == $pid or die "waitpid: $!\n";
+            alarm 0;
+            exit 124 if $expired;
+            exit (($? & 127) ? 128 + ($? & 127) : $? >> 8);
+        ' -- "$_rbc_secs" "$@"
     fi
 }
 
