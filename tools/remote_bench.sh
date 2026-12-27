@@ -52,10 +52,10 @@ run_hl_engine() {
 
 if [ "$PHASE" = "all" ] || [ "$PHASE" = "baseline" ]; then
     out=$(run_bounded "$REMOTE_BENCH_TIMEOUT" "$B/bench/bench-darwin-arm64" "$MODE")
-    parse_and_print "native-darwin" "arm64" "native" "$out"
+    parse_and_print "native-darwin" "arm64" "native" "$out" "$MODE"
     REMOTE_BENCH_COUNT=$((REMOTE_BENCH_COUNT + 1))
     out=$(run_bounded "$REMOTE_BENCH_TIMEOUT" "$LIMACTL" shell --workdir /tmp/rt-bench bench /tmp/rt-bench/bench/bench-aarch64 "$MODE")
-    parse_and_print "native-linux" "aarch64" "native" "$out"
+    parse_and_print "native-linux" "aarch64" "native" "$out" "$MODE"
     REMOTE_BENCH_COUNT=$((REMOTE_BENCH_COUNT + 1))
 fi
 
@@ -65,7 +65,7 @@ if [ "$PHASE" = "all" ] || [ "$PHASE" = "darwin" ]; then
         rest=${item#*:}
         rt=${rest%%:*}
         out=$(run_darwin_engine "$arch" "$rt" "dbt")
-        parse_and_print "darwin" "$arch" "dbt" "$out"
+        parse_and_print "darwin" "$arch" "dbt" "$out" "$MODE"
         REMOTE_BENCH_COUNT=$((REMOTE_BENCH_COUNT + 1))
     done
 fi
@@ -76,7 +76,7 @@ if [ "$PHASE" = "all" ] || [ "$PHASE" = "darwin-interp" ]; then
         rest=${item#*:}
         rt=${rest%%:*}
         out=$(run_darwin_engine "$arch" "$rt" "interp")
-        parse_and_print "darwin" "$arch" "interp" "$out"
+        parse_and_print "darwin" "$arch" "interp" "$out" "$MODE"
         REMOTE_BENCH_COUNT=$((REMOTE_BENCH_COUNT + 1))
     done
 fi
@@ -87,7 +87,7 @@ if [ "$PHASE" = "all" ] || [ "$PHASE" = "hl" ]; then
         rest=${item#*:}
         rt=${rest%%:*}
         out=$(run_hl_engine "$arch" "$rt" "dbt")
-        parse_and_print "hl" "$arch" "dbt" "$out"
+        parse_and_print "hl" "$arch" "dbt" "$out" "$MODE"
         REMOTE_BENCH_COUNT=$((REMOTE_BENCH_COUNT + 1))
     done
 fi

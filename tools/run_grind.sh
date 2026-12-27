@@ -8,10 +8,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 set -eu
-grind_cleanup() { rm -rf /tmp/grind_*_$$ /tmp/grind_*_$$.* "${_ydir:-}" /tmp/grind_libc_$$.log /tmp/grind_ltp_$$.log /tmp/rt_grind_*_$$ /tmp/rt_grind_*_$$.* /tmp/csmith_*_$$ /tmp/csmith_*_$$.* /tmp/yarpgen_*_$$ /tmp/yarpgen_*_$$.* 2>/dev/null; }
-trap '_rc=$?; grind_cleanup; exit $_rc' EXIT
-trap 'grind_cleanup; exit 130' INT
-trap 'grind_cleanup; exit 143' TERM
+# The only recursive cleanup target is the directory created by this invocation.
+grind_tmp=$(mktemp -d "${TMPDIR:-/tmp}/rt-grind.XXXXXXXX")
+readonly grind_tmp
+trap 'rm -rf -- "$grind_tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -107,19 +109,6 @@ GRIND_HL_BIN=""
 GRIND_AUTO_INTERP=""
 GRIND_AUTO_DBT=""
 
-grind_pass() {
-    GRIND_PASS=$((GRIND_PASS + 1))
-    echo "PASS [$CURRENT_ARCH/$1]: $2"
-}
-grind_fail() {
-    GRIND_FAIL=$((GRIND_FAIL + 1))
-    echo "FAIL [$CURRENT_ARCH/$1]: $2" >&2
-}
-grind_skip() {
-    GRIND_SKIP=$((GRIND_SKIP + 1))
-    echo "SKIP [$CURRENT_ARCH/$1]: $2"
-}
-
 # grind_has_compiler <cc-string>: true when <cc-string> names an installed
 # compiler (only the first word — the command — is probed, so multi-word
 # "compiler + ABI flags" strings like GRIND_CC work).
@@ -211,6 +200,11 @@ grind_run_guest() {
                 ;;
         esac
     fi
+    # The automatic non-HL a32rt prefix also consumes a separate guest path.
+    if [ "$CURRENT_ARCH" = a32rt ] && [ -n "$_gr_wrap" ] &&
+        { [ "$_gr_wrap" = "$GRIND_AUTO_INTERP" ] || [ "$_gr_wrap" = "$GRIND_AUTO_DBT" ]; }; then
+        set -- "$_gr_guest" "$@"
+    fi
     # shellcheck disable=SC2086
     run_bounded "$_gr_secs" $_gr_wrap "$_gr_guest" "$@"
 }
@@ -285,24 +279,10 @@ resolve_arch_defaults() {
     fi
 }
 
-yaml_bogo_ops() {
-    awk '
-        /bogo-ops:/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) { print $i; exit } }
-        /bogo_ops:/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) { print $i; exit } }
-    ' "$1" 2>/dev/null | head -n 1
-}
-
-yaml_has_verify_failure() {
-    if grep -Ei 'verify[_ -]?fail(ed)?:[[:space:]]*[1-9]' "$1" >/dev/null 2>&1; then return 0; fi
-    if grep -Ei 'failed:[[:space:]]*[1-9]' "$1" >/dev/null 2>&1; then return 0; fi
-    if grep -Ei 'errors?:[[:space:]]*[1-9]' "$1" >/dev/null 2>&1; then return 0; fi
-    return 1
-}
-
 # Dual-engine comparison (RTS-R8-7): when both GRIND_INTERP and GRIND_DBT are
 # configured and distinct on a foreign arch, run <guest> under BOTH engines
 # and compare exit codes plus stdout. Leaves the matching DBT output at
-# /tmp/grind_dual_out_$$ on success. Returns 0 with output staged, 1 after
+# "$grind_tmp/dual_out" on success. Returns 0 with output staged, 1 after
 # recording grind_fail on divergence, 2 when single-engine fallback applies.
 run_dual_or_single_guest() {
     _dos_secs="$1"
@@ -310,35 +290,35 @@ run_dual_or_single_guest() {
     _dos_label="$3"
     _dos_guest="$4"
     shift 4
-    rm -f /tmp/grind_dual_out_$$
+    rm -f "$grind_tmp/dual_out"
     if [ "$CURRENT_ARCH" != "host" ] && [ -n "${GRIND_INTERP:-}" ] && [ -n "${GRIND_DBT:-}" ] && [ "${GRIND_INTERP}" != "${GRIND_DBT}" ]; then
-        if grind_run_guest "$_dos_secs" "$GRIND_INTERP" "$_dos_guest" "$@" >/tmp/grind_dual_interp_$$ 2>&1; then
+        if grind_run_guest "$_dos_secs" "$GRIND_INTERP" "$_dos_guest" "$@" >"$grind_tmp/dual_interp" 2>&1; then
             _dos_i=0
         else
             _dos_i=$?
         fi
-        if grind_run_guest "$_dos_secs" "$GRIND_DBT" "$_dos_guest" "$@" >/tmp/grind_dual_dbt_$$ 2>&1; then
+        if grind_run_guest "$_dos_secs" "$GRIND_DBT" "$_dos_guest" "$@" >"$grind_tmp/dual_dbt" 2>&1; then
             _dos_d=0
         else
             _dos_d=$?
         fi
         if [ "$_dos_i" -ne "$_dos_d" ]; then
             grind_fail "$_dos_suite" "$_dos_label interp exit=$_dos_i vs dbt exit=$_dos_d"
-            rm -f /tmp/grind_dual_interp_$$ /tmp/grind_dual_dbt_$$ /tmp/grind_dual_out_$$
+            rm -f "$grind_tmp/dual_interp" "$grind_tmp/dual_dbt" "$grind_tmp/dual_out"
             return 1
         fi
         if [ "$_dos_i" -ne 0 ]; then
             grind_fail "$_dos_suite" "$_dos_label exit=$_dos_i (both engines agree)"
-            rm -f /tmp/grind_dual_interp_$$ /tmp/grind_dual_dbt_$$ /tmp/grind_dual_out_$$
+            rm -f "$grind_tmp/dual_interp" "$grind_tmp/dual_dbt" "$grind_tmp/dual_out"
             return 1
         fi
-        if ! cmp -s /tmp/grind_dual_interp_$$ /tmp/grind_dual_dbt_$$; then
+        if ! cmp -s "$grind_tmp/dual_interp" "$grind_tmp/dual_dbt"; then
             grind_fail "$_dos_suite" "$_dos_label interp vs dbt output mismatch"
-            rm -f /tmp/grind_dual_interp_$$ /tmp/grind_dual_dbt_$$ /tmp/grind_dual_out_$$
+            rm -f "$grind_tmp/dual_interp" "$grind_tmp/dual_dbt" "$grind_tmp/dual_out"
             return 1
         fi
-        cp /tmp/grind_dual_dbt_$$ /tmp/grind_dual_out_$$
-        rm -f /tmp/grind_dual_interp_$$ /tmp/grind_dual_dbt_$$
+        cp "$grind_tmp/dual_dbt" "$grind_tmp/dual_out"
+        rm -f "$grind_tmp/dual_interp" "$grind_tmp/dual_dbt"
         return 0
     fi
     return 2
@@ -363,10 +343,11 @@ run_stressng_suite() {
     if [ "$BACKEND" = "linux" ] || [ "$BACKEND" = "hl" ]; then
         _stressors="$_stressors $LINUXFD_STRESSORS"
     fi
-    _work="/tmp/grind_stress_${CURRENT_ARCH}_$$"
+    _work="$grind_tmp/stress_${CURRENT_ARCH}"
     mkdir -p "$_work"
     for s in $_stressors; do
         _yaml="$_work/$s.yaml"
+        set -- "$_yaml"
         if [ "$_sng_is_guest" -eq 1 ]; then
             if [ -n "${GRIND_INTERP:-}" ] && [ "${GRIND_INTERP}" != "${GRIND_DBT:-}" ]; then
                 if grind_run_guest 120 "$GRIND_INTERP" "$GRIND_STRESS_NG" --verify --metrics-brief --yaml "$_work/$s.interp.yaml" -t "$STRESS_SECS" --"$s" 1 >"$_work/$s.interp.log" 2>&1; then
@@ -387,7 +368,7 @@ run_stressng_suite() {
                     _rc="$_rc_i"
                 else
                     _rc=0
-                    _yaml="$_work/$s.dbt.yaml"
+                    set -- "$_work/$s.interp.yaml" "$_work/$s.dbt.yaml"
                 fi
             elif grind_run_guest 120 "$GRIND_DBT" "$GRIND_STRESS_NG" --verify --metrics-brief --yaml "$_yaml" -t "$STRESS_SECS" --"$s" 1 >"$_work/$s.log" 2>&1; then
                 _rc=0
@@ -404,22 +385,8 @@ run_stressng_suite() {
             grind_fail "stress-ng" "--$s exit=$_rc (see $_work/$s.log)"
             continue
         fi
-        if [ ! -s "$_yaml" ]; then
-            grind_fail "stress-ng" "--$s produced no yaml"
-            continue
-        fi
-        if yaml_has_verify_failure "$_yaml"; then
-            grind_fail "stress-ng" "--$s verification failure (see $_yaml)"
-            continue
-        fi
-        _bogo="$(yaml_bogo_ops "$_yaml")"
-        if [ -z "${_bogo:-}" ] || [ "$_bogo" -le 0 ] 2>/dev/null; then
-            grind_fail "stress-ng" "--$s bogo_ops missing or 0 (yaml: $_yaml)"
-            continue
-        fi
-        grind_pass "stress-ng" "--$s bogo_ops=$_bogo verify=0"
+        check_stress_reports "$s" "$@"
     done
-    rm -rf "$_work"
 }
 
 run_gcc_torture_suite() {
@@ -451,7 +418,7 @@ run_gcc_torture_suite() {
         if [ "$_n" -gt "$_cap" ]; then break; fi
         _base="$(basename "$src" .c)"
         for opt in O0 O2; do
-            _bin="/tmp/grind_torture_${CURRENT_ARCH}_${_base}_${opt}_$$"
+            _bin="$grind_tmp/torture_${CURRENT_ARCH}_${_base}_${opt}"
             if grind_run_compiler "$_cc" -ffp-contract=off "-$opt" "$src" -o "$_bin" -lm >/dev/null 2>&1; then :; else _cc_rc=$?
                 rm -f "$_bin"
                 if [ "$_cc_rc" -eq 124 ] || [ "$_cc_rc" -eq 137 ]; then grind_fail "gcc-torture" "$_base -$opt compilation timed out"; else grind_skip "gcc-torture" "$_base -$opt did not compile (target-specific, skipped)"; fi
@@ -459,7 +426,7 @@ run_gcc_torture_suite() {
             fi
             _have_ref=0
             if [ "$CURRENT_ARCH" = "host" ]; then
-                if ! timeout --kill-after=10s 30s "$_bin" >/tmp/grind_torture_out_$$ 2>&1; then
+                if ! timeout --kill-after=10s 30s "$_bin" >"$grind_tmp/torture_out" 2>&1; then
                     grind_fail "gcc-torture" "$_base -$opt native exit!=0"
                     rm -f "$_bin"
                     continue
@@ -475,15 +442,15 @@ run_gcc_torture_suite() {
                     *)            _wrap="" ;;
                 esac
                 if [ -n "$_wrap" ]; then
-                    if ! grind_run_guest 60 "$_wrap" "$_bin" >/tmp/grind_torture_g_$$ 2>&1; then
+                    if ! grind_run_guest 60 "$_wrap" "$_bin" >"$grind_tmp/torture_g" 2>&1; then
                         grind_fail "gcc-torture" "$_base -$opt $eng exit!=0"
                         _ok=0
                         break
                     fi
                     if [ "$_have_ref" -eq 0 ]; then
-                        cp /tmp/grind_torture_g_$$ /tmp/grind_torture_out_$$
+                        cp "$grind_tmp/torture_g" "$grind_tmp/torture_out"
                         _have_ref=1
-                    elif ! cmp -s /tmp/grind_torture_out_$$ /tmp/grind_torture_g_$$; then
+                    elif ! cmp -s "$grind_tmp/torture_out" "$grind_tmp/torture_g"; then
                         grind_fail "gcc-torture" "$_base -$opt $eng output diverges (same binary)"
                         _ok=0
                         break
@@ -496,7 +463,7 @@ run_gcc_torture_suite() {
             rm -f "$_bin"
         done
     done
-    rm -f /tmp/grind_torture_out_$$ /tmp/grind_torture_g_$$
+    rm -f "$grind_tmp/torture_out" "$grind_tmp/torture_g"
     if [ "$_n" -eq 0 ]; then
         grind_skip "gcc-torture" "no .c files in $_dir"
     fi

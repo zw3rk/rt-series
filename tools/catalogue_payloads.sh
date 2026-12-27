@@ -1,6 +1,6 @@
 #!/bin/sh
 # tools/catalogue_payloads.sh — Embedded C guest source generators / payload
-# emitters for tools/run_catalogue.sh guest-payload Tier 4.
+# emitters and qualification checks for tools/run_catalogue.sh guest-payload.
 #
 # Sourced by tools/run_catalogue.sh; provides pure file emitters plus the
 # Tier 4 toolchain runner so both files stay <= 900 lines.
@@ -374,7 +374,67 @@ run_bounded_cmd() {
 is_luajit_expected_missing() {
     _arch_norm="$(printf '%s' "${CATALOGUE_ARCH:-$(uname -m 2>/dev/null || echo unknown)}" | tr 'A-Z' 'a-z')"
     case "$_arch_norm" in
-        sparc*|loongarch64|riscv*|ppc64*|powerpc64*|s390x*) return 0 ;;
+        sparc*|riscv*|ppc64*|powerpc64*|s390x*) return 0 ;;
         *) return 1 ;;
+    esac
+}
+
+note_pass() {
+    pass=$((pass + 1))
+    echo "PASS [$1]: $2"
+}
+note_skip() {
+    skip=$((skip + 1))
+    echo "SKIP [$1]: $2 (missing tool)"
+}
+note_expected() {
+    expected_skip=$((expected_skip + 1))
+    echo "EXPECTED-SKIP [$1]: $2"
+}
+fail_now() {
+    echo "FAIL [$1]: $2" >&2
+    echo "CATALOGUE PAYLOAD RESULT: pass=$pass skip=$skip expected_skip=$expected_skip FAIL ($1: $2)"
+    exit 1
+}
+
+catalogue_payload_summary() {
+    # --- Fail-closed summary ---
+    echo "CATALOGUE PAYLOAD RESULT: pass=$pass skip=$skip expected_skip=$expected_skip"
+    if [ "$pass" -eq 0 ]; then
+        echo "FAIL: guest-payload recorded 0 passes" >&2
+        exit 1
+    fi
+    if [ "$skip" -gt 0 ] && [ "${CATALOGUE_ALLOW_SKIP:-0}" != "1" ]; then
+        echo "FAIL: guest-payload has $skip skipped check(s); set CATALOGUE_ALLOW_SKIP=1 to allow" >&2
+        echo "CATALOGUE PAYLOAD RESULT: pass=$pass skip=$skip expected_skip=$expected_skip FAIL"
+        exit 1
+    fi
+    if [ "$skip" -gt 0 ]; then
+        echo "CATALOGUE PAYLOAD RESULT: pass=$pass skip=$skip expected_skip=$expected_skip ALL_OK (skips allowed)"
+    else
+        echo "CATALOGUE PAYLOAD RESULT: pass=$pass skip=$skip expected_skip=$expected_skip ALL_OK"
+    fi
+}
+
+# No argument means LuaJIT was missing. An empty transcript is a failed run.
+catalogue_luajit_result() {
+    if [ "$#" -eq 0 ]; then
+        if is_luajit_expected_missing; then
+            note_expected "T3" "luajit unavailable on $_arch_norm (no JIT backend)"
+        else
+            note_skip "T3" "luajit"
+        fi
+        return
+    fi
+    case "$1" in
+        LUAJIT_OK:675631440:interp)
+            is_luajit_expected_missing || fail_now "T3" "luajit jit off ($1)"
+            note_expected "T3" "luajit JIT unavailable on $_arch_norm (interp 675631440 ok)" ;;
+        LUAJIT_OK:675631440:*)
+            trace_n=${1#LUAJIT_OK:675631440:}
+            case "$trace_n" in ''|*[!0-9]*) fail_now "T3" "luajit traces ($1)" ;; esac
+            [ "$trace_n" -gt 0 ] 2>/dev/null || fail_now "T3" "luajit traces ($1)"
+            note_pass "T3" "luajit jit.status+trace ($trace_n traces)" ;;
+        *) fail_now "T3" "luajit ($1)" ;;
     esac
 }

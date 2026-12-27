@@ -1,0 +1,259 @@
+# Copyright 2026 Moritz Angermann <moritz@zw3rk.com>, zw3rk pte. ltd.
+# SPDX-License-Identifier: Apache-2.0
+"""Local harness contract tests. The translator matrix runs in make test-e2e."""
+
+import os
+import re
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, "tests/e2e")
+from fixtures import check_arm_elf
+from run import FLAGS, P3_PROBE, compare
+
+BENCH = ". tools/remote_bench_common.sh\n"
+SUITES = """. tools/grind_suites.sh
+CURRENT_ARCH=host GRIND_FAIL=0 GRIND_PASS=0
+"""
+CHECK_COUNTS = '\n[ "$GRIND_FAIL" = 0 ] && [ "$GRIND_PASS" = 1 ]'
+
+
+class Harness(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(dir=Path("_build").resolve())
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(
+            ("GRIND_", "CATALOGUE_", "LTP_", "LIBC_TEST_", "TESTFLOAT_"))}
+        self.env.update(TMPDIR=str(self.tmp), GRIND_BACKEND="linux")
+
+    def command(self, *argv, rc=0, data=None):
+        proc = subprocess.run(["timeout", "--kill-after=30s", "20s", *argv],
+                              env=self.env, capture_output=True, input=data)
+        self.assertEqual(proc.returncode, rc, (argv, proc.stdout, proc.stderr))
+        return proc.stdout
+
+    def shell(self, cmd, *args, **opts):
+        return self.command("sh", "-eu", "-c", cmd, "check", *args, **opts)
+
+    def executable(self, name, body):
+        path = self.tmp / name
+        path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
+        path.chmod(0o700)
+        return path
+
+    def test_cleanup(self):
+        sentinel = self.tmp / "keep"
+        sentinel.mkdir()
+        (sentinel / "marker").touch()
+        manifest = self.tmp / "manifest"
+        self.env.update(_ydir=str(sentinel), grind_tmp=str(sentinel),
+                        GRIND_LIBC_MANIFEST=str(manifest))
+        for arch, action, rc in [("invalid", ":", 2), ("host", "exit 1", 1),
+                                 ("host", 'kill -INT "$parent"', 130),
+                                 ("host", 'kill -TERM "$parent"', 143), ("host", ":", 0)]:
+            manifest.write_text(str(self.executable("signal", action)) + "\n")
+            self.shell('export parent=$$; exec sh tools/run_grind.sh nightly '
+                       '--arch "$1" --suite libc', arch, rc=rc)
+            self.assertTrue((sentinel / "marker").is_file())
+            self.assertFalse(list(self.tmp.glob("rt-grind.*")))
+
+    def test_manifest_stdin(self):
+        manifest = self.tmp / "manifest"
+        self.env["GRIND_LIBC_MANIFEST"] = str(manifest)
+        for suite in ("libc", "ltp"):
+            if suite == "ltp":
+                self.env.update(GRIND_LIBC_MANIFEST=str(self.tmp / "absent"),
+                                LTP_MANIFEST=str(manifest), LTP_DIR=str(self.tmp))
+            for arch in ("host", "a32rt"):
+                # Exercise both launch paths using ordinary stdin-consuming host
+                # commands. The two env prefixes distinguish the dual invocations.
+                self.env.update(GRIND_INTERP="env ENGINE=one", GRIND_DBT="env ENGINE=two")
+                for second, rc in (("true", 0), ("false", 1)):
+                    manifest.write_text(f"{shutil.which('cat')}\n{shutil.which(second)}")
+                    out = self.command("sh", "tools/run_grind.sh", "nightly", "--arch",
+                                       arch, "--suite", suite, rc=rc)
+                    self.assertEqual(out.count(b"PASS ["), 2 - rc)
+                    if arch != "host":
+                        self.assertIn(b"interp-vs-dbt", out)
+
+    def test_launchers(self):
+        # Print the actual argv, run a complete host workload, then force
+        # different child exits. Test the same conditional context as callers.
+        child = self.executable("child", """
+printf '%s\\n' "$@"
+_build/bench_host --smoke
+case "$STATUS" in
+    signal) kill -TERM $$ ;;
+    timeout) exec sleep 10 ;;
+    *) exit "$STATUS" ;;
+esac""")
+        for cmd, prefix in [('rt_run_bounded_translator "$1" a32rt dbt "$2"', b""),
+                            ('rt_run_bounded_hl "$1" "$2" a32rt dbt rt', b"rt\n")]:
+            for status in ("0", "1", "124", "137", "signal", "timeout"):
+                self.env["STATUS"] = status
+                rc = {"signal": 143, "timeout": 124}.get(status, status)
+                out = self.shell(BENCH + 'rc=0; ' + cmd +
+                                 ' guest --smoke || rc=$?; exit "$rc"',
+                                 "1" if status == "timeout" else "5", child, rc=int(rc))
+                self.assertTrue(out.startswith(prefix + b"--dbt\n--\nguest\nguest\n--smoke\n"))
+                self.assertIn(b" ALL_PASS\n", out)
+
+    def test_benchmark_mode_and_crcs(self):
+        check = BENCH + 'rt_validate_bench_output "$(cat)" "$1"'
+        for mode, other, legacy in (("smoke", "full", b"0000edd5"),
+                                    ("full", "smoke", b"000041dd")):
+            out = self.command("_build/bench_host", "--" + mode)
+            self.shell(check, mode, data=out)
+            self.shell(check, "--" + mode, data=re.sub(b"crc=0x[0-9a-f]+",
+                                                      b"crc=0x" + legacy, out, count=1))
+            self.shell(check, other, data=out, rc=1)
+            for crc in re.findall(b"crc=0x[0-9a-f]+", out):
+                self.shell(check, mode, data=out.replace(crc, b"crc=0xdeadbeef"), rc=1)
+            self.shell(check, mode, data=out + out, rc=1)
+
+    def test_arm_elf(self):
+        path = self.tmp / "elf"
+        for abi, flags, opposite in (("armhf", 0x400, "armel"), ("armel", 0x200, "armhf")):
+            header = bytearray(52)
+            header[:6] = b"\x7fELF\x01\x01"
+            struct.pack_into("<H", header, 18, 40)
+            struct.pack_into("<I", header, 36, 0x05000000 | flags)
+            path.write_bytes(header)
+            check_arm_elf(path, abi)
+            with self.assertRaises(ValueError):
+                check_arm_elf(path, opposite)
+            for index, value in ((0, 0), (4, 2), (5, 2), (18, 3), (37, 0), (37, 6)):
+                bad = header.copy()
+                bad[index] = value
+                path.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    check_arm_elf(path, abi)
+
+    def test_testfloat_counts_and_preservation(self):
+        cmd = SUITES + '''
+_generated=2 _op=f32_add _rm=near_even
+finish_testfloat_results "$1" "$2"''' + CHECK_COUNTS
+        success = "In 2 tests, no errors found in f32_add, rounding near_even.\n"
+        rows = "00000000 00000000 00000000 00\n" * 2
+        for engine in ("interp", "dbt"):
+            result = self.tmp / engine
+            report = self.tmp / (engine + ".report")
+            saved = self.tmp / (engine + ".verified")
+            (self.tmp / (engine + ".runner.log")).write_text(success)
+            for output, record in ((rows[:len(rows)//2], success), (rows, ""),
+                                   (rows, success.replace("2 tests", "0 tests")),
+                                   (rows, success.replace("2 tests", "1 tests")),
+                                   (rows, success.replace("add", "mul")),
+                                   (rows, success + success), (rows, success[:-2])):
+                result.write_text(output)
+                report.write_text(record)
+                self.shell(cmd, engine, result, rc=1)
+                self.assertFalse(saved.exists())
+            report.write_text(success)
+            saved.mkdir()
+            self.shell(cmd, engine, result, rc=1)
+            shutil.rmtree(saved)
+            result.write_text(rows)
+            self.shell(cmd, engine, result)
+            self.assertEqual(saved.read_text(), rows)
+
+    def test_stress_reports(self):
+        cmd = SUITES + 'check_stress_reports cpu "$@"' + CHECK_COUNTS
+        reports = [self.tmp / name for name in ("interp.yaml", "dbt.yaml")]
+        for i, report in enumerate(reports):
+            report.write_text(f"bogo-ops: {i+2}\nfailed: 0\n")
+        self.assertIn(b"bogo_ops=2,3", self.shell(cmd, *reports))
+        for report in reports:
+            good = report.read_text()
+            for bad in (None, "", "bogo_ops: 0", good + "failed: 1",
+                        good + "verify_fail: 2", good + "errors: 1"):
+                if bad is None:
+                    report.unlink()
+                else:
+                    report.write_text(bad)
+                self.shell(cmd, *reports, rc=1)
+            report.write_text(good)
+
+    def test_frozen_wire_mutations(self):
+        header = Path("include/a32host.h").read_text()
+        source = Path("tests/check_abi_invariants.c").read_text()
+        compiler = [*shlex.split(os.getenv("CC", "cc")), *FLAGS, "-fsyntax-only", "-x", "c", "-"]
+
+        def compile_header(text, rc):
+            unit = source.replace('#include "a32host.h"', text)
+            self.command(*compiler, data=unit.encode(), rc=rc)
+
+        compile_header(header, 0)
+        for old, new in [("0xc0186102UL", "0xc01861ffUL"), ("0x40106103UL", "0x401061ffUL"),
+                         ("0x40406104UL", "0x404061ffUL"), ("int32_t  fd;", "uint32_t fd;"),
+                         ("int64_t  result;", "uint64_t result;"), ("_reserved[28]", "_reserved[32]"),
+                         ("aligned(16)", "aligned(8)")]:
+            changed = re.sub(r"(?m)^(?! \*).*?" + re.escape(old),
+                             lambda m: m[0].replace(old, new), header, count=1)
+            self.assertNotEqual(changed, header)
+            compile_header(changed, 1)
+        for match in re.finditer("int32_t  exit_status;", header):
+            compile_header(header[:match.start()] + "u" + header[match.start():], 1)
+        for a, b in (("trap_vector", "trap_cookie"), ("fault_kind", "fault_is_prot")):
+            compile_header(header.replace(a, "swap", 1).replace(b, a, 1).replace("swap", b, 1), 1)
+
+    def test_success_stderr(self):
+        paths = {}
+        for mode in ("interp", "dbt", "qemu"):
+            prefix = self.tmp / mode
+            paths[mode] = (prefix, 2)
+            prefix.with_suffix(".out").write_bytes(b"PASS\n")
+            for stage in (0, 1):
+                prefix.with_suffix(f".{stage}.rc").write_bytes(b"0\n")
+                prefix.with_suffix(f".{stage}.err").write_bytes(b"")
+        compare(paths, b"PASS\n")
+        for stage in (0, 1):
+            err = self.tmp / f"dbt.{stage}.err"
+            for text in (b"FAIL: guest thread mismatch\n", b"note: mismatch\n", b"hl: error\n"):
+                err.write_bytes(text)
+                with self.assertRaises(ValueError):
+                    compare(paths, b"PASS\n")
+            err.write_bytes(b"")
+        for case, line in P3_PROBE.items():
+            for mode in ("interp", "dbt"):
+                (self.tmp / f"{mode}.0.err").write_bytes(line)
+            compare(paths, b"PASS\n", case)
+            with self.assertRaises(ValueError):
+                compare(paths, b"PASS\n")
+            (self.tmp / "dbt.0.err").write_bytes(b"")
+            with self.assertRaises(ValueError):
+                compare(paths, b"PASS\n", case)
+
+    def test_parity_noise(self):
+        src, dest = self.tmp / "input", self.tmp / "output"
+        errors = b"note: thread mismatch\nhl: failed\nhl: binder: unexpected BC_REPLY\n"
+        src.write_bytes(b'hl: binder: addService "service" -> handle 42\n' + errors)
+        self.shell('. tools/parity_contract.sh; parity_norm_stderr "$1" "$2"', src, dest)
+        self.assertEqual(dest.read_bytes(), errors)
+
+    def test_luajit_strict(self):
+        cmd = """. tools/catalogue_payloads.sh
+pass=1 skip=0 expected_skip=0 CATALOGUE_ALLOW_SKIP=0
+catalogue_luajit_result "$@"
+catalogue_payload_summary"""
+        self.env["CATALOGUE_ARCH"] = "loongarch64"
+        self.assertIn(b"pass=2 skip=0 expected_skip=0 ALL_OK",
+                      self.shell(cmd, "LUAJIT_OK:675631440:3"))
+        for args in ((), ("LUAJIT_OK:675631440:interp",), ("LUAJIT_OK:675631440:0",),
+                     ("LUAJIT_OK:1:5",), ("",)):
+            self.shell(cmd, *args, rc=1)
+        for arch in ("sparc32", "sparc64"):
+            self.env["CATALOGUE_ARCH"] = arch
+            for args in ((), ("LUAJIT_OK:675631440:interp",)):
+                self.assertIn(b"skip=0 expected_skip=1 ALL_OK", self.shell(cmd, *args))
+
+
+if __name__ == "__main__":
+    unittest.main()

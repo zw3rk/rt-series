@@ -85,13 +85,16 @@ test: check ## Alias for check
 test-e2e: ## Run POSIX, dynamic ELF, G02 and interpreter/DBT/QEMU checks across 16 ABIs
 	@CC="$(CC)" timeout --kill-after=15s 360s python3 -B tests/e2e/run.py
 
-check: check-line-limits check-headers check-abi-invariants check-bench-host check-docs ## Validate umbrella headers, frozen ABI struct layouts, host benchmark smoke, and documentation presence
+check: check-line-limits check-headers check-abi-invariants check-harness check-docs ## Validate umbrella headers, frozen ABI struct layouts, host benchmark smoke, and documentation presence
 	@echo "rt-series: umbrella header, ABI-layout, bench-smoke, and document presence checks passed."
 
-.PHONY: check-line-limits check-i686-header
+.PHONY: check-line-limits check-i686-header check-harness
 
-check-line-limits: ## Enforce 900 lines per C, header or assembly file
-	@find include tests tools -type f \( -name '*.c' -o -name '*.h' -o -name '*.S' \) \
+check-harness: check-bench-host ## Exercise harness success and failure paths
+	@CC="$(CC)" timeout --kill-after=30s 120s python3 -B tests/test_harness_regressions.py
+
+check-line-limits: ## Enforce 900 lines per C, header, assembly or shell file
+	@find include tests tools -type f \( -name '*.c' -o -name '*.h' -o -name '*.S' -o -name '*.sh' \) \
 		-exec awk 'FNR == 901 {print "OVER LIMIT: " FILENAME; failed = 1} END {exit failed}' {} +
 	@echo "CHECK-LINE-LIMITS OK"
 
@@ -167,6 +170,7 @@ catalogue-grind-weekly: ## Run Tier W weekly soak (Tier N + Csmith/Yarpgen + ups
 
 check-catalogue: ## Syntax-check catalogue runners, verify wrappers, line limits, and uniform guests
 	sh -n tools/run_catalogue.sh
+	sh -n tools/catalogue_payloads.sh
 	sh -n tools/run_grind.sh
 	sh -n tools/grind_suites.sh
 	sh -n tools/build_uniform_guests.sh
@@ -188,6 +192,7 @@ check-catalogue: ## Syntax-check catalogue runners, verify wrappers, line limits
 		test -x _build/uniform/$$abi/p3_torture || { echo "MISSING _build/uniform/$$abi/p3_torture (run tools/build_uniform_guests.sh)" >&2; exit 1; }; \
 		test -x _build/uniform/$$abi/smoke_tcg || { echo "MISSING _build/uniform/$$abi/smoke_tcg (run tools/build_uniform_guests.sh)" >&2; exit 1; }; \
 	done
+	python3 -B tests/e2e/fixtures.py
 	@echo "CHECK-CATALOGUE OK (32 uniform guests present)"
 
 check-p3-torture: ## Build and run the P3 signal/VM/atomic torture suite on the host

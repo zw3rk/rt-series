@@ -126,3 +126,25 @@ def interpreter(path):
                 value.endswith(b"\0") and value.count(b"\0") == 1):
             return value[:-1].decode()
     raise ValueError(f"missing or invalid PT_INTERP in {path}")
+
+
+def check_arm_elf(path, abi):
+    """ELF32 little-endian EM_ARM, with exactly one EABI float convention."""
+    with path.open("rb") as source:
+        header = source.read(52)
+    if (len(header) != 52 or header[:6] != b"\x7fELF\x01\x01" or
+            struct.unpack_from("<H", header, 18)[0] != 40):
+        raise ValueError(f"{path}: expected little-endian ELF32 EM_ARM")
+    flags, = struct.unpack_from("<I", header, 36)
+    if flags & 0x600 != {"armhf": 0x400, "armel": 0x200}[abi]:
+        raise ValueError(f"{path}: incompatible {abi} e_flags={flags:#010x}")
+
+
+def check_uniform_arm(build):
+    for abi in ("armhf", "armel"):
+        for guest in ("p3_torture", "smoke_tcg"):
+            check_arm_elf(build / "uniform" / abi / guest, abi)
+
+
+if __name__ == "__main__":
+    check_uniform_arm(Path("_build"))

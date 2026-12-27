@@ -41,11 +41,11 @@ for item in $ARCH_LIST; do
 
     if [ "$KIND" = "qemu" ]; then
         out=$(run_bounded "$REMOTE_BENCH_TIMEOUT" "$B/qemu/$q" "$guest" "$MODE")
-        parse_and_print "qemu" "$arch" "tcg" "$out"
+        parse_and_print "qemu" "$arch" "tcg" "$out" "$MODE"
         REMOTE_INNER_COUNT=$((REMOTE_INNER_COUNT + 1))
     elif [ "$KIND" = "dbt" ] || [ "$KIND" = "interp" ]; then
         out=$(rt_run_bounded_translator "$REMOTE_BENCH_TIMEOUT" "$rt" "$KIND" "$bin" "$guest" "$MODE")
-        parse_and_print "linux" "$arch" "$KIND" "$out"
+        parse_and_print "linux" "$arch" "$KIND" "$out" "$MODE"
         REMOTE_INNER_COUNT=$((REMOTE_INNER_COUNT + 1))
     fi
 done

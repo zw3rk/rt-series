@@ -69,7 +69,8 @@ parity_row() {
         "$PARITY_REPO" "$_pr_abi" "$_pr_host" "$_pr_case" "$_pr_eng" "$_pr_st" "$_pr_ms" "$_pr_det"
 }
 
-# Normalize host-specific harness lines (such as `hl: binder:` on hyper-linux)
+# Ignore only a successful Binder registration. Keep errors, notes and
+# unknown launcher messages visible to the golden comparison.
 parity_norm_stderr() {
     _pns_in="$1"
     _pns_out="$2"
@@ -78,7 +79,7 @@ parity_norm_stderr() {
     fi
     _pns_tmp="${_pns_out}.tmp.$$"
     _pns_rc=0
-    grep -v -E '^(hl: |note: )' "$_pns_in" > "$_pns_tmp" 2>/dev/null || _pns_rc=$?
+    LC_ALL=C grep -a -v -E '^hl: binder: addService "[a-zA-Z0-9_./-]+" -> handle [0-9]+$' "$_pns_in" > "$_pns_tmp" 2>/dev/null || _pns_rc=$?
     if [ "$_pns_rc" -gt 1 ]; then
         rm -f "$_pns_tmp"
         return "$_pns_rc"

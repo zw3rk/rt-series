@@ -22,7 +22,7 @@
 # per-repo log reports skip>0 (unless CATALOGUE_ALLOW_SKIP=1). This outer
 # skip==0 enforcement applies even when a repo sets PARITY_ALLOW_SKIP=1
 # internally. guest-payload exits non-zero when skip>0 unless
-# CATALOGUE_ALLOW_SKIP=1 (luajit on sparc32/sparc64/loongarch64/riscv32 is
+# CATALOGUE_ALLOW_SKIP=1 (LuaJIT on SPARC, RISC-V, PPC64 and s390x is
 # expected-unavailable and never counts as skip).
 #
 # Env overrides:
@@ -327,24 +327,6 @@ run_guest_payload() {
     skip=0
     expected_skip=0
 
-    note_pass() {
-        pass=$((pass + 1))
-        echo "PASS [$1]: $2"
-    }
-    note_skip() {
-        skip=$((skip + 1))
-        echo "SKIP [$1]: $2 (missing tool)"
-    }
-    note_expected() {
-        expected_skip=$((expected_skip + 1))
-        echo "EXPECTED-SKIP [$1]: $2"
-    }
-    fail_now() {
-        echo "FAIL [$1]: $2" >&2
-        echo "CATALOGUE PAYLOAD RESULT: pass=$pass skip=$skip expected_skip=$expected_skip FAIL ($1: $2)"
-        exit 1
-    }
-
     # --- Tier 1: Shells, POSIX Stream Utilities, Archives, Diff, Shebang, /proc ---
     if [ "$TIER_FILTER" = "all" ] || [ "$TIER_FILTER" = "1" ]; then
         echo "== Tier 1: Shells & POSIX Stream Utilities =="
@@ -616,23 +598,9 @@ run_guest_payload() {
                 if has_jit then assert(traces > 0, "no machine-code traces compiled") end
                 print("LUAJIT_OK:" .. tostring(acc) .. ":" .. (has_jit and tostring(traces) or "interp"))
             ')" || fail_now "T3" "luajit exec failed"
-            case "$lj_out" in
-                LUAJIT_OK:675631440:interp)
-                    is_luajit_expected_missing || fail_now "T3" "luajit jit off ($lj_out)"
-                    note_expected "T3" "luajit JIT unavailable on ${CATALOGUE_ARCH:-$(uname -m 2>/dev/null || echo unknown)} (interp 675631440 ok)" ;;
-                LUAJIT_OK:675631440:*)
-                    trace_n="$(printf '%s' "$lj_out" | sed -E 's/^LUAJIT_OK:[0-9]+://')"
-                    [ "$trace_n" -gt 0 ] 2>/dev/null || fail_now "T3" "luajit traces ($lj_out)"
-                    note_pass "T3" "luajit jit.status+trace ($trace_n traces)"
-                    ;;
-                *) fail_now "T3" "luajit ($lj_out)" ;;
-            esac
+            catalogue_luajit_result "$lj_out"
         else
-            if is_luajit_expected_missing; then
-                note_expected "T3" "luajit unavailable on ${CATALOGUE_ARCH:-$(uname -m 2>/dev/null || echo unknown)} (no JIT backend)"
-            else
-                note_skip "T3" "luajit"
-            fi
+            catalogue_luajit_result
         fi
 
         if command -v python3 >/dev/null 2>&1; then
@@ -676,22 +644,7 @@ print("THREAD_OK:%d" % counter[0])
         catalogue_run_tier4 "$work"
     fi
 
-    # --- Fail-closed summary ---
-    echo "CATALOGUE PAYLOAD RESULT: pass=$pass skip=$skip expected_skip=$expected_skip"
-    if [ "$pass" -eq 0 ]; then
-        echo "FAIL: guest-payload recorded 0 passes" >&2
-        exit 1
-    fi
-    if [ "$skip" -gt 0 ] && [ "${CATALOGUE_ALLOW_SKIP:-0}" != "1" ]; then
-        echo "FAIL: guest-payload has $skip skipped check(s); set CATALOGUE_ALLOW_SKIP=1 to allow" >&2
-        echo "CATALOGUE PAYLOAD RESULT: pass=$pass skip=$skip expected_skip=$expected_skip FAIL"
-        exit 1
-    fi
-    if [ "$skip" -gt 0 ]; then
-        echo "CATALOGUE PAYLOAD RESULT: pass=$pass skip=$skip expected_skip=$expected_skip ALL_OK (skips allowed)"
-    else
-        echo "CATALOGUE PAYLOAD RESULT: pass=$pass skip=$skip expected_skip=$expected_skip ALL_OK"
-    fi
+    catalogue_payload_summary
 }
 
 run_repo_gate() {

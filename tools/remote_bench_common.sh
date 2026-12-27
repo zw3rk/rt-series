@@ -79,6 +79,9 @@ rt_run_bounded_translator() {
     _rt_a32="$_rrt_a32"
     _rt_i686="$_rrt_i686"
     _rt_eng="$_rrt_eng"
+    # a32rt consumes the executable path before reading guest argv[0].
+    if [ "$_rrt_repo" = a32rt ]; then set -- "$_rrt_guest" "$@"; fi
+    _rrt_rc=0
     case "$_rrt_repo" in
         i686rt|sparc32rt)
             _rt_env_run "$_rrt_secs" "$_rrt_bin" --engine "$_rrt_eng" -- "$_rrt_guest" "$@"
@@ -86,8 +89,9 @@ rt_run_bounded_translator() {
         *)
             _rt_env_run "$_rrt_secs" "$_rrt_bin" "--$_rrt_eng" -- "$_rrt_guest" "$@"
             ;;
-    esac
+    esac || _rrt_rc=$?
     unset _rt_a32 _rt_i686 _rt_eng
+    return "$_rrt_rc"
 }
 
 # Execute `<hl_bin>` wrapping `<lrt_bin>` for `<repo>` with `<engine>` on `<guest_bin> [args...]`.
@@ -110,6 +114,9 @@ rt_run_bounded_hl() {
     _rt_a32="$_rrh_a32"
     _rt_i686="$_rrh_i686"
     _rt_eng="$_rrh_eng"
+    # a32rt consumes the executable path before reading guest argv[0].
+    if [ "$_rrh_repo" = a32rt ]; then set -- "$_rrh_guest" "$@"; fi
+    _rrh_rc=0
     case "$_rrh_repo" in
         i686rt|sparc32rt)
             HL_EXACT_CLOCK=1 _rt_env_run "$_rrh_secs" "$_rrh_hl" \
@@ -124,29 +131,35 @@ rt_run_bounded_hl() {
             HL_EXACT_CLOCK=1 _rt_env_run "$_rrh_secs" "$_rrh_hl" \
                 "$_rrh_lrt" "--$_rrh_eng" -- "$_rrh_guest" "$@"
             ;;
-    esac
+    esac || _rrh_rc=$?
     unset _rt_a32 _rt_i686 _rt_eng
+    return "$_rrh_rc"
 }
 
-# Shared benchmark record validation: exactly one valid PASS record per
-# workload and exactly one anchored ALL_PASS summary, with no FAIL markers.
-# Usage: rt_validate_bench_output "<captured stdout>"; returns 0 iff valid.
+# Only CoreMark changed between the cached and current benchmark revisions.
+# Match every BENCH record against the selected workload, including on remote runs.
 rt_validate_bench_output() {
-    _vbo_out="$1"
-    for _vbo_wl in coremark chacha20 vfp_simd calls_ibtc syscalls; do
-        _vbo_cnt="$(printf '%s\n' "$_vbo_out" | grep -cE "^BENCH $_vbo_wl us=[0-9]+ ops_sec=[0-9]+ crc=0x[0-9a-f]{8} PASS$" || true)"
-        if [ "$_vbo_cnt" -ne 1 ]; then
-            return 1
-        fi
-    done
-    _vbo_tot="$(printf '%s\n' "$_vbo_out" | grep -cE "^BENCH total_us=[0-9]+ ALL_PASS$" || true)"
-    if [ "$_vbo_tot" -ne 1 ]; then
-        return 1
-    fi
-    if printf '%s\n' "$_vbo_out" | grep -qE "FAIL|FAILED"; then
-        return 1
-    fi
-    return 0
+    case "$2" in
+        smoke|--smoke) set -- "$1" '00008def|0000edd5' 5ff8eba4 fffff160 5b06486e 00000064 ;;
+        full|--full)   set -- "$1" '0000a77c|000041dd' 065fe64f fffdaf18 ed9c5a0a 00000fa0 ;;
+        *) return 1 ;;
+    esac
+    printf '%s\n' "$1" | awk -v cm="$2" -v cc="$3" -v vf="$4" -v ib="$5" -v sc="$6" '
+        BEGIN {
+            crc["coremark"]=cm; crc["chacha20"]=cc; crc["vfp_simd"]=vf
+            crc["calls_ibtc"]=ib; crc["syscalls"]=sc
+        }
+        /FAIL/ { exit 1 }
+        /^BENCH total_us=[0-9]+ ALL_PASS$/ { total++; next }
+        /^BENCH / {
+            if (!($2 in crc) || seen[$2]++ ||
+                $0 !~ ("^BENCH " $2 " us=[0-9]+ ops_sec=[0-9]+ crc=0x(" crc[$2] ") PASS$"))
+                exit 1
+        }
+        END {
+            if (total != 1) exit 1
+            for (w in crc) if (seen[w] != 1) exit 1
+        }'
 }
 
 parse_and_print() {
@@ -154,7 +167,7 @@ parse_and_print() {
     arch="$2"
     engine="$3"
     out="$4"
-    if ! rt_validate_bench_output "$out"; then
+    if ! rt_validate_bench_output "$out" "$5"; then
         printf "RESULT\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
             "$target" "$arch" "$engine" "-" "-" "-" "-" "-" "-" "FAIL"
         return 1

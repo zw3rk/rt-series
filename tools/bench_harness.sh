@@ -425,8 +425,8 @@ check_bench_output() {
         printf "%s\n" "$out"
         return 1
     fi
-    if ! rt_validate_bench_output "$out"; then
-        echo "FAIL [$label]: expected 1 PASS record per workload + 1 ALL_PASS summary:"
+    if ! rt_validate_bench_output "$out" "$4"; then
+        echo "FAIL [$label]: invalid $4 checksums or records:"
         printf "%s\n" "$out"
         return 1
     fi
@@ -476,7 +476,7 @@ run_one_target() {
             else
                 out="$(rt_run_bounded_translator 60 "$repo" "$ENGINE" "$drt" "$guest_bin" 2>&1)" || rc=$?
             fi
-            check_bench_output "darwin/$arch/$ENGINE" "$rc" "$out"
+            check_bench_output "darwin/$arch/$ENGINE" "$rc" "$out" "$suite_mode"
             return $?
             ;;
         hl)
@@ -496,7 +496,7 @@ run_one_target() {
             else
                 out="$(rt_run_bounded_hl 90 "$hl_bin" "$repo" "$ENGINE" "$lrt" "$guest_bin" 2>&1)" || rc=$?
             fi
-            check_bench_output "hl/$arch/$ENGINE" "$rc" "$out"
+            check_bench_output "hl/$arch/$ENGINE" "$rc" "$out" "$suite_mode"
             return $?
             ;;
         linux)
@@ -512,6 +512,7 @@ run_one_target() {
             cmd_prefix="$(rt_format_cmd_prefix "$repo" "$ENGINE" "$c_lrt")"
             # shellcheck disable=SC2206
             local rt_cmd=($cmd_prefix "$c_guest")
+            if [ "$repo" = a32rt ]; then rt_cmd+=("$c_guest"); fi
             if [ -n "$guest_flag" ]; then
                 rt_cmd+=("$guest_flag")
             fi
@@ -527,7 +528,7 @@ run_one_target() {
                 -v "$PROJECTS_DIR:/p:ro" debian:trixie-slim \
                 "${rt_cmd[@]}" 2>&1)" || rc=$?
             cleanup_bench_containers
-            check_bench_output "linux/$arch/$ENGINE" "$rc" "$out"
+            check_bench_output "linux/$arch/$ENGINE" "$rc" "$out" "$suite_mode"
             return $?
             ;;
         qemu)
@@ -556,7 +557,7 @@ run_one_target() {
                 -v "$PROJECTS_DIR:/p:ro" mips64rt-qemu:10.0.13 \
                 "${qargs[@]}" 2>&1)" || rc=$?
             cleanup_bench_containers
-            check_bench_output "qemu/$arch" "$rc" "$out"
+            check_bench_output "qemu/$arch" "$rc" "$out" "$suite_mode"
             return $?
             ;;
     esac

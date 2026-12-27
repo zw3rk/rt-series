@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 
 from fixtures import (ABI, DIFF, DYN, POSIX, DYNAMIC, HOST_SMOKE, P3, TARGETS,
-                      TCG, THREADS, golden, interpreter)
+                      TCG, THREADS, check_arm_elf, check_uniform_arm, golden, interpreter)
 
 ROOT = Path.cwd()
 BUILD = ROOT / "_build"
@@ -198,6 +198,8 @@ class Matrix:
         self.add(DYN, "armhf/busybox-printf-sort-tr", commands, b"ALPHA\nZETA\n")
 
     def plan(self):
+        check_uniform_arm(BUILD)
+        check_arm_elf(BUILD / "bench/bench-armhf", "armhf")
         family = "/rvrt/_build/rvrt-linux-aarch64-family-owner"
         if not (ROOT.parent / family[1:]).is_file():
             family = "/build/rt-linux/rvrt-family"
@@ -234,7 +236,7 @@ class Matrix:
         finally:
             results.check("cleanup", "docker", cleanup, name)
         for category, case, paths, expected in self.jobs:
-            results.check(category, case, compare, paths, expected)
+            results.check(category, case, compare, paths, expected, case)
 
 
 def cleanup(name):
@@ -248,16 +250,31 @@ def cleanup(name):
     return "leftovers=0"
 
 
-def compare(paths, expected):
+# These glibc P3 guests probe clone3 before falling back to clone. Both
+# a32rt engines must agree, including when the probe stops emitting a warning.
+P3_PROBE = {
+    "armhf/p3_torture": b"a32rt: unimplemented ARM EABI syscall 435 (0x1b3) at pc=0x00024c56\n",
+    "armel/p3_torture": b"a32rt: unimplemented ARM EABI syscall 435 (0x1b3) at pc=0x0002f80c\n",
+}
+
+
+def compare(paths, expected, case=None):
     if not paths:
         raise ValueError("no executions")
     reference = expected
+    probe = None
     for mode, (prefix, stages) in paths.items():
         data = prefix.with_suffix(".out").read_bytes()
         for i in range(stages):
             rc = prefix.with_suffix(f".{i}.rc").read_bytes()
-            if rc != b"0\n":
-                error = prefix.with_suffix(f".{i}.err").read_bytes()
+            error = prefix.with_suffix(f".{i}.err").read_bytes()
+            if case in P3_PROBE and mode in ("interp", "dbt") and i == 0:
+                if probe is None and error in (b"", P3_PROBE[case]):
+                    probe = error
+                allowed = probe
+            else:
+                allowed = b""
+            if rc != b"0\n" or error != allowed:
                 raise ValueError(f"{mode} stage={i} exit={rc.strip()!r} "
                                  f"stderr={error[:250]!r} stdout={data[-180:]!r}")
         if expected is None:

@@ -17,22 +17,12 @@
  * 1. /dev/a32host wire layout (A32H_ABI 1.0 through 1.3)
  * -------------------------------------------------------------------------- */
 _Static_assert(sizeof(a32h_info_t) == 256, "a32h_info_t must be 256 bytes");
-_Static_assert(offsetof(a32h_info_t, abi_major) == 0, "abi_major offset");
-_Static_assert(offsetof(a32h_info_t, abi_minor) == 2, "abi_minor offset");
-_Static_assert(offsetof(a32h_info_t, flags) == 4, "flags offset");
-_Static_assert(offsetof(a32h_info_t, caps) == 8, "caps offset");
-_Static_assert(offsetof(a32h_info_t, window_hint) == 16, "window_hint offset");
-_Static_assert(offsetof(a32h_info_t, page_size) == 24, "page_size offset");
-_Static_assert(offsetof(a32h_info_t, aot_socket) == 32, "aot_socket offset");
-_Static_assert(offsetof(a32h_info_t, _reserved) == 140, "_reserved offset");
 _Static_assert(A32H_GET_INFO == 0x81006101UL, "A32H_GET_INFO ioctl number");
 _Static_assert(A32H_DARWIN_BOOT == 0xc0806105UL, "A32H_DARWIN_BOOT ioctl number");
 _Static_assert(A32H_DARWIN_TRAP == 0xc0806106UL, "A32H_DARWIN_TRAP ioctl number");
 _Static_assert(sizeof(a32h_darwin_vmap_t) == 16, "a32h_darwin_vmap_t is 16 B");
 _Static_assert(sizeof(a32h_darwin_boot_t) == 128, "a32h_darwin_boot_t is 128 B");
 _Static_assert(sizeof(a32h_darwin_cpu_state_t) == 1024, "a32h_darwin_cpu_state_t is 1024 B");
-_Static_assert(offsetof(a32h_darwin_cpu_state_t, fpr) == 0x0b0, "fpr at 0x0b0");
-_Static_assert(offsetof(a32h_darwin_cpu_state_t, vr) == 0x1b0, "vr at 0x1b0");
 _Static_assert(sizeof(a32h_darwin_trap_t) == 128, "a32h_darwin_trap_t is 128 B");
 
 /* G02-x86 extends the 1.x requests without moving any Darwin fields. */
@@ -49,35 +39,219 @@ _Static_assert(A32H_X86_INT_OS2 == 0x81 && A32H_X86_INT_HAIKU == 0x63 &&
 _Static_assert(A32H_X86_FEAT_UNRESERVE_LDT_LOW32 == 1 && A32H_X86_FEAT_OS2_TILED_512M == 2 &&
                A32H_X86_FEAT_HAIKU_INT63 == 4 && A32H_X86_FEAT_OS2_TRAP_GATE == 8,
                "x86 BOOT feature bits");
-_Static_assert(offsetof(a32h_x86_ldt_entry_t, selector) == 12, "LDT index");
-_Static_assert(offsetof(a32h_x86_ldt_entry_t, gate_id) == 14, "gate cookie");
-_Static_assert(offsetof(a32h_x86_ldt_sync_t, capacity) == 16, "LDT capacity");
-_Static_assert(offsetof(a32h_x86_ldt_sync_t, generation) == 20, "LDT generation");
-_Static_assert(offsetof(a32h_x86_boot_t, vmap_ptr) == 16, "VMA buffer");
-_Static_assert(offsetof(a32h_x86_boot_t, entry_eip) == 32, "entry EIP");
-_Static_assert(offsetof(a32h_x86_boot_t, x86_features) == 44, "BOOT features");
-_Static_assert(offsetof(a32h_x86_boot_t, initial_tid) == 68, "initial thread");
-_Static_assert(offsetof(a32h_x86_boot_t, initial_fs_base) == 48, "FS base");
-_Static_assert(offsetof(a32h_x86_boot_t, initial_gs_base) == 52, "GS base");
-_Static_assert(offsetof(a32h_x86_boot_t, aot_personality_hash) == 72, "AOT key");
-_Static_assert(offsetof(a32h_x86_cpu_state_t, eip) == 32, "redirect EIP");
-_Static_assert(offsetof(a32h_x86_cpu_state_t, next_eip) == 36, "resume EIP");
-_Static_assert(offsetof(a32h_x86_cpu_state_t, tls_gs_base) == 0x74, "GS TLS");
-_Static_assert(offsetof(a32h_x86_cpu_state_t, fsw) == 0x7a, "x87 status");
-_Static_assert(offsetof(a32h_x86_cpu_state_t, ftw) == 0x7c, "x87 tags");
-_Static_assert(offsetof(a32h_x86_cpu_state_t, state_flags) == 0x84, "FP/vector flags");
-_Static_assert(offsetof(a32h_x86_cpu_state_t, gate_arg_bytes) == 0x190, "gate byte count");
 _Static_assert(sizeof(((a32h_x86_cpu_state_t *)0)->gate_args) == 31 * 4, "31 gate dwords");
-_Static_assert(offsetof(a32h_x86_trap_t, x86_trapno) == 32, "exception vector");
-_Static_assert(offsetof(a32h_x86_trap_t, x86_errcode) == 36, "exception error");
-_Static_assert(offsetof(a32h_x86_trap_t, fault_selector) == 100, "selector with RPL");
-_Static_assert(offsetof(a32h_x86_cpu_state_t, seg_sel) == 0x2c, "selectors");
-_Static_assert(offsetof(a32h_x86_cpu_state_t, tls_fs_base) == 0x70, "FS TLS");
-_Static_assert(offsetof(a32h_x86_cpu_state_t, st) == 0x90, "x87 registers");
-_Static_assert(offsetof(a32h_x86_cpu_state_t, xmm) == 0x110, "XMM registers");
-_Static_assert(offsetof(a32h_x86_cpu_state_t, gate_args) == 0x194, "gate arguments");
-_Static_assert(offsetof(a32h_x86_trap_t, cpu_state_ptr) == 40, "trap CPU pointer");
-_Static_assert(offsetof(a32h_x86_trap_t, reply_action) == 48, "trap reply");
+
+_Static_assert(A32H_COMPAT_IOCTL == 0xc0186102UL, "A32H_COMPAT_IOCTL ioctl number");
+_Static_assert(A32H_SET_ROBUST_LIST32 == 0x40106103UL, "A32H_SET_ROBUST_LIST32 ioctl number");
+_Static_assert(A32H_SET_PROC == 0x40406104UL, "A32H_SET_PROC ioctl number");
+_Static_assert(_Alignof(a32h_darwin_cpu_state_t) == 16, "Darwin CPU state alignment");
+
+/* Pin each field independently, including equal-width neighboring fields. */
+#define WIRE_OFFSET(record, field, offset) \
+    _Static_assert(offsetof(a32h_##record##_t, field) == (offset), #record "." #field)
+
+WIRE_OFFSET(compat_ioctl, fd, 0x000);
+WIRE_OFFSET(compat_ioctl, cmd, 0x004);
+WIRE_OFFSET(compat_ioctl, arg, 0x008);
+WIRE_OFFSET(compat_ioctl, result, 0x010);
+
+WIRE_OFFSET(robust_list32, head_hva, 0x000);
+WIRE_OFFSET(robust_list32, len, 0x008);
+WIRE_OFFSET(robust_list32, _pad, 0x00c);
+
+WIRE_OFFSET(proc, exe_path_ptr, 0x000);
+WIRE_OFFSET(proc, cmdline_ptr, 0x008);
+WIRE_OFFSET(proc, cmdline_len, 0x010);
+WIRE_OFFSET(proc, pid, 0x014);
+WIRE_OFFSET(proc, tgid, 0x018);
+WIRE_OFFSET(proc, ppid, 0x01c);
+WIRE_OFFSET(proc, _reserved, 0x020);
+
+WIRE_OFFSET(info, abi_major, 0x000);
+WIRE_OFFSET(info, abi_minor, 0x002);
+WIRE_OFFSET(info, flags, 0x004);
+WIRE_OFFSET(info, caps, 0x008);
+WIRE_OFFSET(info, window_hint, 0x010);
+WIRE_OFFSET(info, page_size, 0x018);
+WIRE_OFFSET(info, _pad, 0x01c);
+WIRE_OFFSET(info, aot_socket, 0x020);
+WIRE_OFFSET(info, _reserved, 0x08c);
+
+WIRE_OFFSET(darwin_vmap, va, 0x000);
+WIRE_OFFSET(darwin_vmap, len, 0x004);
+WIRE_OFFSET(darwin_vmap, prot, 0x008);
+WIRE_OFFSET(darwin_vmap, flags, 0x00c);
+
+WIRE_OFFSET(darwin_boot, arch, 0x000);
+WIRE_OFFSET(darwin_boot, abi_minor, 0x004);
+WIRE_OFFSET(darwin_boot, window_base, 0x008);
+WIRE_OFFSET(darwin_boot, vmap_ptr, 0x010);
+WIRE_OFFSET(darwin_boot, vmap_cap, 0x018);
+WIRE_OFFSET(darwin_boot, vmap_count, 0x01c);
+WIRE_OFFSET(darwin_boot, entry_pc, 0x020);
+WIRE_OFFSET(darwin_boot, entry_sp, 0x024);
+WIRE_OFFSET(darwin_boot, entry_r0, 0x028);
+WIRE_OFFSET(darwin_boot, entry_cpsr_or_msr, 0x02c);
+WIRE_OFFSET(darwin_boot, commpage_va, 0x030);
+WIRE_OFFSET(darwin_boot, commpage_size, 0x034);
+WIRE_OFFSET(darwin_boot, aot_personality_hash, 0x038);
+WIRE_OFFSET(darwin_boot, initial_tid, 0x040);
+WIRE_OFFSET(darwin_boot, _pad0, 0x044);
+WIRE_OFFSET(darwin_boot, _reserved, 0x048);
+
+WIRE_OFFSET(darwin_cpu_state, gpr, 0x000);
+WIRE_OFFSET(darwin_cpu_state, pc, 0x080);
+WIRE_OFFSET(darwin_cpu_state, next_pc, 0x084);
+WIRE_OFFSET(darwin_cpu_state, lr, 0x088);
+WIRE_OFFSET(darwin_cpu_state, ctr, 0x08c);
+WIRE_OFFSET(darwin_cpu_state, cpsr_or_cr, 0x090);
+WIRE_OFFSET(darwin_cpu_state, xer, 0x094);
+WIRE_OFFSET(darwin_cpu_state, fpscr, 0x098);
+WIRE_OFFSET(darwin_cpu_state, vrsave, 0x09c);
+WIRE_OFFSET(darwin_cpu_state, vscr, 0x0a0);
+WIRE_OFFSET(darwin_cpu_state, tls_tp, 0x0a4);
+WIRE_OFFSET(darwin_cpu_state, state_flags, 0x0a8);
+WIRE_OFFSET(darwin_cpu_state, _pad0, 0x0ac);
+WIRE_OFFSET(darwin_cpu_state, fpr, 0x0b0);
+WIRE_OFFSET(darwin_cpu_state, vr, 0x1b0);
+WIRE_OFFSET(darwin_cpu_state, _reserved, 0x3b0);
+
+WIRE_OFFSET(darwin_trap, arch, 0x000);
+WIRE_OFFSET(darwin_trap, tid, 0x004);
+WIRE_OFFSET(darwin_trap, exit_reason, 0x008);
+WIRE_OFFSET(darwin_trap, trap_imm, 0x00c);
+WIRE_OFFSET(darwin_trap, fault_va, 0x010);
+WIRE_OFFSET(darwin_trap, fault_kind, 0x014);
+WIRE_OFFSET(darwin_trap, fault_is_prot, 0x018);
+WIRE_OFFSET(darwin_trap, fault_syndrome, 0x01c);
+WIRE_OFFSET(darwin_trap, cpu_state_ptr, 0x020);
+WIRE_OFFSET(darwin_trap, reply_action, 0x028);
+WIRE_OFFSET(darwin_trap, exit_status, 0x02c);
+WIRE_OFFSET(darwin_trap, flush_va, 0x030);
+WIRE_OFFSET(darwin_trap, flush_len, 0x034);
+WIRE_OFFSET(darwin_trap, prot_va, 0x038);
+WIRE_OFFSET(darwin_trap, prot_len, 0x03c);
+WIRE_OFFSET(darwin_trap, prot_flags, 0x040);
+WIRE_OFFSET(darwin_trap, spawn_tid, 0x044);
+WIRE_OFFSET(darwin_trap, spawn_pc, 0x048);
+WIRE_OFFSET(darwin_trap, spawn_sp, 0x04c);
+WIRE_OFFSET(darwin_trap, spawn_r0, 0x050);
+WIRE_OFFSET(darwin_trap, spawn_tls, 0x054);
+WIRE_OFFSET(darwin_trap, _reserved, 0x058);
+
+WIRE_OFFSET(x86_ldt_entry, base, 0x000);
+WIRE_OFFSET(x86_ldt_entry, limit, 0x004);
+WIRE_OFFSET(x86_ldt_entry, type, 0x008);
+WIRE_OFFSET(x86_ldt_entry, dpl, 0x009);
+WIRE_OFFSET(x86_ldt_entry, d_bit, 0x00a);
+WIRE_OFFSET(x86_ldt_entry, flags, 0x00b);
+WIRE_OFFSET(x86_ldt_entry, selector, 0x00c);
+WIRE_OFFSET(x86_ldt_entry, gate_id, 0x00e);
+
+WIRE_OFFSET(x86_ldt_sync, entries_ptr, 0x000);
+WIRE_OFFSET(x86_ldt_sync, count, 0x008);
+WIRE_OFFSET(x86_ldt_sync, flags, 0x00c);
+WIRE_OFFSET(x86_ldt_sync, capacity, 0x010);
+WIRE_OFFSET(x86_ldt_sync, generation, 0x014);
+WIRE_OFFSET(x86_ldt_sync, _reserved, 0x018);
+
+WIRE_OFFSET(x86_boot, arch, 0x000);
+WIRE_OFFSET(x86_boot, abi_minor, 0x004);
+WIRE_OFFSET(x86_boot, window_base, 0x008);
+WIRE_OFFSET(x86_boot, vmap_ptr, 0x010);
+WIRE_OFFSET(x86_boot, vmap_cap, 0x018);
+WIRE_OFFSET(x86_boot, vmap_count, 0x01c);
+WIRE_OFFSET(x86_boot, entry_eip, 0x020);
+WIRE_OFFSET(x86_boot, entry_esp, 0x024);
+WIRE_OFFSET(x86_boot, entry_eflags, 0x028);
+WIRE_OFFSET(x86_boot, x86_features, 0x02c);
+WIRE_OFFSET(x86_boot, initial_fs_base, 0x030);
+WIRE_OFFSET(x86_boot, initial_gs_base, 0x034);
+WIRE_OFFSET(x86_boot, initial_cs, 0x038);
+WIRE_OFFSET(x86_boot, initial_ss, 0x03a);
+WIRE_OFFSET(x86_boot, initial_ds, 0x03c);
+WIRE_OFFSET(x86_boot, initial_es, 0x03e);
+WIRE_OFFSET(x86_boot, initial_fs, 0x040);
+WIRE_OFFSET(x86_boot, initial_gs, 0x042);
+WIRE_OFFSET(x86_boot, initial_tid, 0x044);
+WIRE_OFFSET(x86_boot, aot_personality_hash, 0x048);
+WIRE_OFFSET(x86_boot, _reserved, 0x050);
+
+WIRE_OFFSET(x86_cpu_state, gpr, 0x000);
+WIRE_OFFSET(x86_cpu_state, eip, 0x020);
+WIRE_OFFSET(x86_cpu_state, next_eip, 0x024);
+WIRE_OFFSET(x86_cpu_state, eflags, 0x028);
+WIRE_OFFSET(x86_cpu_state, seg_sel, 0x02c);
+WIRE_OFFSET(x86_cpu_state, seg_base, 0x038);
+WIRE_OFFSET(x86_cpu_state, seg_limit, 0x050);
+WIRE_OFFSET(x86_cpu_state, seg_flags, 0x068);
+WIRE_OFFSET(x86_cpu_state, cs_d, 0x06e);
+WIRE_OFFSET(x86_cpu_state, ss_b, 0x06f);
+WIRE_OFFSET(x86_cpu_state, tls_fs_base, 0x070);
+WIRE_OFFSET(x86_cpu_state, tls_gs_base, 0x074);
+WIRE_OFFSET(x86_cpu_state, fcw, 0x078);
+WIRE_OFFSET(x86_cpu_state, fsw, 0x07a);
+WIRE_OFFSET(x86_cpu_state, ftw, 0x07c);
+WIRE_OFFSET(x86_cpu_state, fop, 0x07e);
+WIRE_OFFSET(x86_cpu_state, mxcsr, 0x080);
+WIRE_OFFSET(x86_cpu_state, state_flags, 0x084);
+WIRE_OFFSET(x86_cpu_state, _pad_simd, 0x088);
+WIRE_OFFSET(x86_cpu_state, st, 0x090);
+WIRE_OFFSET(x86_cpu_state, xmm, 0x110);
+WIRE_OFFSET(x86_cpu_state, gate_arg_bytes, 0x190);
+WIRE_OFFSET(x86_cpu_state, gate_args, 0x194);
+WIRE_OFFSET(x86_cpu_state, _reserved, 0x210);
+
+WIRE_OFFSET(x86_trap, arch, 0x000);
+WIRE_OFFSET(x86_trap, tid, 0x004);
+WIRE_OFFSET(x86_trap, exit_reason, 0x008);
+WIRE_OFFSET(x86_trap, trap_vector, 0x00c);
+WIRE_OFFSET(x86_trap, trap_cookie, 0x010);
+WIRE_OFFSET(x86_trap, fault_va, 0x014);
+WIRE_OFFSET(x86_trap, fault_kind, 0x018);
+WIRE_OFFSET(x86_trap, fault_is_prot, 0x01c);
+WIRE_OFFSET(x86_trap, x86_trapno, 0x020);
+WIRE_OFFSET(x86_trap, x86_errcode, 0x024);
+WIRE_OFFSET(x86_trap, cpu_state_ptr, 0x028);
+WIRE_OFFSET(x86_trap, reply_action, 0x030);
+WIRE_OFFSET(x86_trap, exit_status, 0x034);
+WIRE_OFFSET(x86_trap, flush_va, 0x038);
+WIRE_OFFSET(x86_trap, flush_len, 0x03c);
+WIRE_OFFSET(x86_trap, prot_va, 0x040);
+WIRE_OFFSET(x86_trap, prot_len, 0x044);
+WIRE_OFFSET(x86_trap, prot_flags, 0x048);
+WIRE_OFFSET(x86_trap, spawn_tid, 0x04c);
+WIRE_OFFSET(x86_trap, spawn_eip, 0x050);
+WIRE_OFFSET(x86_trap, spawn_esp, 0x054);
+WIRE_OFFSET(x86_trap, spawn_eax, 0x058);
+WIRE_OFFSET(x86_trap, spawn_fs_base, 0x05c);
+WIRE_OFFSET(x86_trap, spawn_gs_base, 0x060);
+WIRE_OFFSET(x86_trap, fault_selector, 0x064);
+WIRE_OFFSET(x86_trap, _reserved, 0x068);
+#undef WIRE_OFFSET
+
+/* Frozen ABI 1.x: _reserved ends at byte 60. The last four bytes are
+ * implicit tail padding. Changing that requires synchronized headers. */
+_Static_assert(sizeof(a32h_proc_t) == 64, "process record size");
+_Static_assert(offsetof(a32h_proc_t, _reserved) + sizeof(((a32h_proc_t *)0)->_reserved)
+               == sizeof(a32h_proc_t) - 4, "process record tail padding");
+
+/* Incompatible pointer assignments catch signedness drift under -Werror
+ * even when size and offset are unchanged. No field values are read. */
+static void check_signed_fields(void)
+{
+    a32h_compat_ioctl_t ioctl_record;
+    a32h_darwin_trap_t darwin;
+    a32h_x86_trap_t x86;
+    int32_t *fd = &ioctl_record.fd;
+    int64_t *result = &ioctl_record.result;
+    int32_t *darwin_status = &darwin.exit_status;
+    int32_t *x86_status = &x86.exit_status;
+    (void)fd;
+    (void)result;
+    (void)darwin_status;
+    (void)x86_status;
+}
 
 /* --------------------------------------------------------------------------
  * 2. i386 Linux UAPI _fpstate_32 layout (arch/x86/include/uapi/asm/sigcontext.h)
@@ -362,6 +536,7 @@ _Static_assert((LA_CPUCFG2_LAM & (1U << 22)) != 0U, "CPUCFG2_LAM is bit 22");
 _Static_assert(PPC64_HWCAP_PROFILE == 0xdc003182U, "PPC64 HWCAP == 0xdc003182");
 
 int main(void) {
+    check_signed_fields();
     /* Verify i386 signal stack alignment formula: ((sp + 4) & ~15) - 4 */
     for (uint32_t raw_sp = 0xbfff0000U; raw_sp < 0xbfff0020U; ++raw_sp) {
         uint32_t sp = ((raw_sp + 4U) & ~15U) - 4U;
