@@ -129,15 +129,38 @@ def interpreter(path):
 
 
 def check_arm_elf(path, abi):
-    """ELF32 little-endian EM_ARM, with exactly one EABI float convention."""
+    """Require a loadable little-endian ARM EABI5 executable for this float ABI."""
     with path.open("rb") as source:
         header = source.read(52)
-    if (len(header) != 52 or header[:6] != b"\x7fELF\x01\x01" or
-            struct.unpack_from("<H", header, 18)[0] != 40):
-        raise ValueError(f"{path}: expected little-endian ELF32 EM_ARM")
-    flags, = struct.unpack_from("<I", header, 36)
-    if flags & 0x600 != {"armhf": 0x400, "armel": 0x200}[abi]:
-        raise ValueError(f"{path}: incompatible {abi} e_flags={flags:#010x}")
+        if len(header) != 52 or header[:7] != b"\x7fELF\x01\x01\x01":
+            raise ValueError(f"{path}: expected little-endian ELF32")
+        kind, machine, version = struct.unpack_from("<HHI", header, 16)
+        if kind not in (2, 3) or machine != 40 or version != 1:  # ET_EXEC or ET_DYN
+            raise ValueError(f"{path}: expected ARM executable")
+        phoff, _, flags, ehsize, entsize, count = struct.unpack_from("<IIIHHH", header, 28)
+        float_abi = {"armhf": 0x400, "armel": 0x200}[abi]
+        if flags & 0xff000000 != 0x05000000 or flags & 0x600 != float_abi:
+            raise ValueError(f"{path}: incompatible {abi} e_flags={flags:#010x}")
+
+        size = source.seek(0, 2)
+        if (ehsize != 52 or phoff < ehsize or entsize != 32 or not count or
+                phoff + count * entsize > size):
+            raise ValueError(f"{path}: invalid ELF32 program header table")
+        source.seek(phoff)
+        loaded = False
+        for _ in range(count):
+            entry = source.read(entsize)
+            if len(entry) != entsize:
+                raise ValueError(f"{path}: truncated program header")
+            segment, offset, vaddr, _, filesz, memsz = struct.unpack_from("<6I", entry)
+            if segment != 1:  # PT_LOAD
+                continue
+            if filesz > memsz or offset + filesz > size or vaddr + memsz > 1 << 32:
+                raise ValueError(f"{path}: invalid PT_LOAD bounds")
+            if filesz:
+                loaded = True
+        if not loaded:
+            raise ValueError(f"{path}: missing file-backed PT_LOAD")
 
 
 def check_uniform_arm(build):

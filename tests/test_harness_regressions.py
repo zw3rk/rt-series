@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, "tests/e2e")
 from fixtures import TARGETS, check_arm_elf
-from run import FLAGS, P3_PROBE, compare, contract
+from run import FLAGS, NATIVE_SUBTESTS, P3_PROBE, check_native_stdout, compare, contract
 
 BENCH = ". tools/remote_bench_common.sh\n"
 PAYLOADS = ". tools/catalogue_payloads.sh\n"
@@ -349,6 +349,39 @@ wait
             selected = projects / Path(path).relative_to("/p")
             self.assertIn(b" ALL_PASS\n", self.command(selected, "--smoke"))
 
+    def test_linux_engine_prefix(self):
+        # Exercise the Linux argv assembly in the same || context as run_matrix.
+        # Stop before Docker so these failure paths run in standalone checkouts.
+        source = Path("tools/bench_harness.sh").read_text()
+        start = source.index('            local c_lrt ')
+        end = source.index('            local out=', start)
+        mapper = re.search(r"(?ms)^bench_container_path\(\) \{.*?^\}", source)[0]
+        probe = BENCH + mapper + '''
+PROJECTS_DIR=/work lrt=/work/rt guest_bin=/work/guest guest_flag=--smoke
+repo=$1 ENGINE=$2 arch=${1%rt}
+case "$3" in
+    fail) rt_format_cmd_prefix() { return 2; } ;;
+    partial) rt_format_cmd_prefix() { printf ' --engine'; return 7; } ;;
+    empty) rt_format_cmd_prefix() { printf ' '; } ;;
+    read-error) read() { builtin read "$@"; return 1; } ;;
+esac
+assemble() {
+''' + source[start:end] + '''
+    printf '%s\\n' "${rt_cmd[@]}"
+}
+assemble || exit $?
+'''
+        for repo, flags in (("i686rt", "--engine\n"), ("ppc32rt", "")):
+            for mode in ("dbt", "interp"):
+                result = self.command("bash", "-eu", "-c", probe, "check", repo, mode, "ok")
+                prefix = flags + mode if flags else "--" + mode
+                self.assertEqual(result, f"/p/rt\n{prefix}\n--\n/p/guest\n--smoke\n".encode())
+        for fault in ("fail", "partial", "empty", "read-error"):
+            with self.subTest(fault=fault):
+                result = self.command("bash", "-eu", "-c", probe, "check",
+                                      "i686rt", "interp", fault, rc=1)
+                self.assertEqual(result, b"")
+
     @unittest.skipUnless(os.getenv("RT_TEST_DOCKER") == "1", "requires local Linux guests")
     def test_benchmark_linux_worktree(self):
         for name in ("rt-series", "rt-series lane"):
@@ -375,6 +408,24 @@ wait
             with self.subTest(script=script), self.assertRaises(ValueError):
                 check(script)
 
+    def test_ppc_native_transcripts(self):
+        for program in ("check_p32_darwin_g02", "check_p32_darwin_tlsvm"):
+            subtests = NATIVE_SUBTESTS["ppc32rt", program]
+            self.assertEqual(len(set(subtests)), 8)
+            marker = f"{program}: ALL OK".encode()
+
+            def check(lines):
+                check_native_stdout("ppc32rt", program, [marker], b"\n".join(lines) + b"\n")
+
+            check([*reversed(subtests), marker])
+            for case, lines in (("summary only", [marker]),
+                                ("duplicate replaces first", [subtests[1], *subtests[1:], marker]),
+                                ("extra subtest", [*subtests, subtests[0], marker]),
+                                ("extra summary", [*subtests, marker, marker]),
+                                ("missing summary", subtests)):
+                with self.subTest(program=program, case=case), self.assertRaises(ValueError):
+                    check(lines)
+
     def test_benchmark_mode_and_crcs(self):
         check = BENCH + 'rt_validate_bench_output "$(cat)" "$1"'
         for mode, other, legacy in (("smoke", "full", b"0000edd5"),
@@ -391,19 +442,29 @@ wait
     def test_arm_elf(self):
         path = self.tmp / "elf"
         for abi, flags, opposite in (("armhf", 0x400, "armel"), ("armel", 0x200, "armhf")):
-            header = bytearray(52)
-            header[:6] = b"\x7fELF\x01\x01"
-            struct.pack_into("<H", header, 18, 40)
-            struct.pack_into("<I", header, 36, 0x05000000 | flags)
-            path.write_bytes(header)
-            check_arm_elf(path, abi)
+            # ELF32 header, one PT_LOAD, and ARM Linux exit(0).
+            code = struct.pack("<III", 0xe3a00000, 0xe3a07001, 0xef000000)
+            header = struct.pack("<16sHHIIIIIHHHHHH", b"\x7fELF\x01\x01\x01", 2, 40, 1,
+                                 0x10054, 52, 0, 0x05000000 | flags, 52, 32, 1, 0, 0, 0)
+            size = 52 + 32 + len(code)
+            load = struct.pack("<8I", 1, 0, 0x10000, 0x10000, size, size, 5, 4096)
+            image = header + load + code
+            for kind in (2, 3):  # ET_EXEC, ET_DYN
+                path.write_bytes(image[:16] + struct.pack("<H", kind) + image[18:])
+                check_arm_elf(path, abi)
             with self.assertRaises(ValueError):
                 check_arm_elf(path, opposite)
-            for index, value in ((0, 0), (4, 2), (5, 2), (18, 3), (37, 0), (37, 6)):
-                bad = header.copy()
+            for index, value in ((0, 0), (4, 2), (5, 2), (16, 1), (18, 3), (37, 0), (37, 6),
+                                 (39, 0), (39, 4), (39, 6), (28, 0), (42, 0), (44, 0),
+                                 (44, 2), (52, 4), (56, 1), (68, 0), (72, size - 1)):
+                bad = bytearray(image)
                 bad[index] = value
                 path.write_bytes(bad)
-                with self.assertRaises(ValueError):
+                with self.subTest(abi=abi, index=index, value=value), self.assertRaises(ValueError):
+                    check_arm_elf(path, abi)
+            for length in (51, 52, 83, size - 1):
+                path.write_bytes(image[:length])
+                with self.subTest(abi=abi, length=length), self.assertRaises(ValueError):
                     check_arm_elf(path, abi)
 
     def test_testfloat_counts_and_preservation(self):

@@ -511,10 +511,17 @@ run_one_target() {
                 return 2
             fi
             local cname="rt-bench-linux-${arch}-$$"
-            local c_lrt c_guest rt_flags
+            local c_lrt c_guest rt_prefix rt_flags
             c_lrt="$(bench_container_path "$lrt")"
             c_guest="$(bench_container_path "$guest_bin")"
-            read -r -a rt_flags <<< "$(rt_format_cmd_prefix "$repo" "$ENGINE" "")"
+            if ! rt_prefix="$(rt_format_cmd_prefix "$repo" "$ENGINE" "")"; then
+                echo "FAIL [linux/$arch/$ENGINE]: cannot format engine prefix" >&2
+                return 1
+            fi
+            if ! read -r -a rt_flags <<< "$rt_prefix" || [ -z "${rt_flags[0]:-}" ]; then
+                echo "FAIL [linux/$arch/$ENGINE]: invalid engine prefix" >&2
+                return 1
+            fi
             local rt_cmd=("$c_lrt" "${rt_flags[@]}" "$c_guest")
             if [ "$repo" = a32rt ]; then rt_cmd+=("$c_guest"); fi
             if [ -n "$guest_flag" ]; then

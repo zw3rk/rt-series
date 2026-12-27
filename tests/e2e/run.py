@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from collections import Counter
 from pathlib import Path
 
 from fixtures import (ABI, DIFF, DYN, POSIX, DYNAMIC, HOST_SMOKE, P3, TARGETS,
@@ -115,14 +116,25 @@ def contract(repo, program, markers, *args):
     stdout, stderr = command(binary, *args, seconds=90)
     if stderr:
         raise ValueError(f"unexpected stderr {stderr[:250]!r}")
+    check_native_stdout(repo, program, markers, stdout)
+    return "exit=0"
+
+
+def check_native_stdout(repo, program, markers, stdout):
     lines = stdout.splitlines()
     allowed = NATIVE_SUBTESTS.get((repo, program), ())
+    if repo == "ppc32rt":
+        # Both PPC checks must report every subtest exactly once, in any order.
+        expected = Counter([*allowed, *markers])
+        actual = Counter(lines)
+        if actual != expected:
+            raise ValueError(f"missing={expected - actual} extra={actual - expected}")
+        return
     for line in lines:
         if line not in markers and line not in allowed:
             raise ValueError(f"unexpected stdout {line[:250]!r}")
     if not all(marker in lines for marker in markers):
         raise ValueError(f"missing success marker in {lines[-3:]!r}")
-    return "exit=0"
 
 
 def native_checks(results, out):
