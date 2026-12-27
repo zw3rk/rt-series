@@ -197,7 +197,7 @@ arch_qemu() {
 find_linux_rt() {
     local repo="$1"
     local d="$PROJECTS_DIR/$repo/_build"
-    for cand in "$d/${repo}-linux-aarch64" "$d/${repo}"; do
+    for cand in "$d/${repo}-linux-aarch64" "$d/${repo}" "$ROOT_DIR/_build/rt-linux/${repo}"; do
         if [ -f "$cand" ] && file "$cand" 2>/dev/null | grep -q "ELF 64-bit"; then
             echo "$cand"
             return 0
@@ -209,7 +209,7 @@ find_linux_rt() {
 find_darwin_rt() {
     local repo="$1"
     local d="$PROJECTS_DIR/$repo/_build"
-    for cand in "$d/${repo}-darwin-arm64" "$d/${repo}-darwin" "$d/${repo}"; do
+    for cand in "$d/${repo}-darwin-arm64" "$d/${repo}-darwin" "$d/${repo}" "$ROOT_DIR/_build/rt-darwin/${repo}-darwin"; do
         if [ -f "$cand" ] && file "$cand" 2>/dev/null | grep -q "Mach-O 64-bit"; then
             echo "$cand"
             return 0
@@ -223,8 +223,8 @@ find_hl_bin() {
         echo "$HL"
         return 0
     fi
-    for cand in "$PROJECTS_DIR/hyper-linux-darwin32/_build/hl" "$PROJECTS_DIR/hyper-linux-u4/_build/hl" "$PROJECTS_DIR/hyper-linux/_build/hl"; do
-        if [ -x "$cand" ]; then
+    for cand in "$PROJECTS_DIR/hyper-linux/_build/hl" "$PROJECTS_DIR/hyper-linux-u4/_build/hl" "$PROJECTS_DIR/hyper-linux-darwin32/_build/hl"; do
+        if [ -x "$cand" ] && "$cand" --help >/dev/null 2>&1; then
             echo "$cand"
             return 0
         fi
@@ -506,7 +506,7 @@ run_one_target() {
                 return 2
             fi
             local cname="rt-bench-linux-${arch}-$$"
-            local c_lrt="/p/$repo/_build/$(basename "$lrt")"
+            local c_lrt="/p/${lrt#$PROJECTS_DIR/}"
             local c_guest="/p/rt-series/_build/bench/$(basename "$guest_bin")"
             local cmd_prefix
             cmd_prefix="$(rt_format_cmd_prefix "$repo" "$ENGINE" "$c_lrt")"

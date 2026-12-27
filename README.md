@@ -54,6 +54,24 @@ compares the two copies of `include/a32host.h` byte for byte. Use
 `make check-i686-header I686RT_DIR=/path/to/i686rt` to require a specific copy.
 `make check-catalogue` checks the runners and presence of 32 uniform guest binaries.
 
+### Cross-architecture E2E
+
+`make test-e2e` runs the native POSIX lifecycle and G02/host contracts, then
+checks 11 Linux translators across 16 ABIs in one offline ARM64 Docker run.
+It compares interpreter, DBT and QEMU stdout and exit codes on the lifecycle
+guests and 13 benchmark ELFs. Only decimal timing and throughput values vary
+in benchmark output. All five CRCs must match. Dynamic guests run through
+both engines against their golden output, including an ARM BusyBox pipeline.
+
+Use a prepared workspace with Python 3.9+, GNU `timeout`, a C11 compiler,
+the local `debian:trixie-slim` ARM64 image, and the sibling host tests,
+guests and sysroots listed in [tests/e2e](tests/e2e/). The runner reads
+`_build/rt-linux/`, `_build/bench/`, `_build/uniform/` and static ARM64
+`_build/qemu/qemu-*` executables (Debian trixie `qemu-user`, suffixes in
+[`TARGETS`](tests/e2e/fixtures.py)). It never builds in sibling trees.
+Missing prerequisites, timeouts, mismatches and cleanup failures fail the
+run. Each `E2E_ROW` covers all listed modes. `E2E_SUMMARY` reports totals.
+
 ## Architecture at a Glance
 
 ```mermaid

@@ -81,6 +81,10 @@ build: check-headers check-abi-invariants ## Validate shared C11 headers and fro
 
 test: check ## Alias for check
 
+.PHONY: test-e2e
+test-e2e: ## Run POSIX, dynamic ELF, G02 and interpreter/DBT/QEMU checks across 16 ABIs
+	@CC="$(CC)" timeout --kill-after=15s 360s python3 -B tests/e2e/run.py
+
 check: check-line-limits check-headers check-abi-invariants check-bench-host check-docs ## Validate umbrella headers, frozen ABI struct layouts, host benchmark smoke, and documentation presence
 	@echo "rt-series: umbrella header, ABI-layout, bench-smoke, and document presence checks passed."
 
